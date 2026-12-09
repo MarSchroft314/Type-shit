@@ -1,9 +1,11 @@
 #pragma once
 
 #include "types.hpp"
+#include "zobrist.hpp"
 #include <algorithm>
 #include <array>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 namespace fog {
@@ -399,22 +401,26 @@ inline int generateMoves(GameState& st, Move* out, bool prunedForSearch) {
                 if (prunedForSearch) {
                     bool relH = false, relV = false;
                     // Near either pawn (Chebyshev <= 2)
-                    const bool nearP = (std::abs(r - or_) <= 2 && std::abs(c - oc) <= 2) ||
-                                       (std::abs(r - mr) <= 2 && std::abs(c - mc) <= 2);
+                    const bool nearOpp = (std::abs(r - or_) <= 2 && std::abs(c - oc) <= 2);
+                    const bool nearMe  = (std::abs(r - mr) <= 2 && std::abs(c - mc) <= 2);
+                    const bool nearP   = nearOpp || nearMe;
                     // On opponent's shortest path cells
                     const bool onOppPath = oppOnPath[cellIdx(r, c)] || oppOnPath[cellIdx(r, c + 1)] ||
                                            oppOnPath[cellIdx(r + 1, c)] || oppOnPath[cellIdx(r + 1, c + 1)];
-                    // Extends existing walls or touches side edges
-                    const bool touchesH = (c == 0 || c == GRID_N - 2 ||
-                                           st.hEdge[r][c - 1] > 0 || (c + 2 < GRID_N && st.hEdge[r][c + 2] > 0) ||
-                                           st.vEdge[r][c] > 0 || st.vEdge[r + 1][c] > 0 ||
-                                           (c > 0 && (st.vEdge[r][c - 1] > 0 || st.vEdge[r + 1][c - 1] > 0)) ||
-                                           st.vEdge[r][c + 1] > 0 || st.vEdge[r + 1][c + 1] > 0);
-                    const bool touchesV = (r == 0 || r == GRID_N - 2 ||
-                                           st.vEdge[r - 1][c] > 0 || (r + 2 < GRID_N && st.vEdge[r + 2][c] > 0) ||
-                                           st.hEdge[r][c] > 0 || st.hEdge[r][c + 1] > 0 ||
-                                           (r > 0 && (st.hEdge[r - 1][c] > 0 || st.hEdge[r - 1][c + 1] > 0)) ||
-                                           st.hEdge[r + 1][c] > 0 || st.hEdge[r + 1][c + 1] > 0);
+                    // Extends existing walls (within 3 rows/cols of either pawn or on path),
+                    // or anchors to board border when near a pawn or path
+                    const bool rowNear = (std::abs(r - or_) <= 3) || (std::abs(r - mr) <= 3);
+                    const bool colNear = (std::abs(c - oc) <= 3) || (std::abs(c - mc) <= 3);
+                    const bool adjWallH = st.hEdge[r][c - 1] > 0 || (c + 2 < GRID_N && st.hEdge[r][c + 2] > 0) ||
+                                          st.vEdge[r][c] > 0 || st.vEdge[r + 1][c] > 0 ||
+                                          (c > 0 && (st.vEdge[r][c - 1] > 0 || st.vEdge[r + 1][c - 1] > 0)) ||
+                                          st.vEdge[r][c + 1] > 0 || st.vEdge[r + 1][c + 1] > 0;
+                    const bool adjWallV = st.vEdge[r - 1][c] > 0 || (r + 2 < GRID_N && st.vEdge[r + 2][c] > 0) ||
+                                          st.hEdge[r][c] > 0 || st.hEdge[r][c + 1] > 0 ||
+                                          (r > 0 && (st.hEdge[r - 1][c] > 0 || st.hEdge[r - 1][c + 1] > 0)) ||
+                                          st.hEdge[r + 1][c] > 0 || st.hEdge[r + 1][c + 1] > 0;
+                    const bool touchesH = (rowNear && adjWallH) || ((nearP || onOppPath) && (c == 0 || c == GRID_N - 2));
+                    const bool touchesV = (colNear && adjWallV) || ((nearP || onOppPath) && (r == 0 || r == GRID_N - 2));
 
                     relH = nearP || onOppPath || touchesH;
                     relV = nearP || onOppPath || touchesV;
@@ -647,11 +653,16 @@ inline void addSealEdges(GameState& st, const SealEntry& se, int delta) {
 
 inline GameState applyMove(const GameState& prev, Move m) {
     GameState st = prev;
+    if (st.hash == 0) st.hash = computeHash(st);
     const int side = st.sideToMove;
     const int opp = side ^ 1;
     const MoveKind k = moveKind(m);
     const int a = moveA(m);
     const int b = moveB(m);
+
+    const bool fastHash = !isPowerMove(m) && k != MoveKind::PASS &&
+                          !prev.vines[0].active && !prev.vines[1].active &&
+                          !prev.fogs[0].active && !prev.fogs[1].active;
 
     int newlyCreatedVine = -1;
     int newlyCreatedFog = -1;
@@ -853,7 +864,61 @@ inline GameState applyMove(const GameState& prev, Move m) {
 
     st.sideToMove = static_cast<uint8_t>(opp);
     st.plyCount += 1;
+
+    if (fastHash) {
+        const auto& z = zobrist();
+        uint64_t h = st.hash ^ z.sideToMove;
+        if (k == MoveKind::STEP) {
+            h ^= z.pawn[side][prev.pR[side] * GRID_N + prev.pC[side]];
+            h ^= z.pawn[side][st.pR[side] * GRID_N + st.pC[side]];
+        } else if (k == MoveKind::SEAL_H) {
+            h ^= z.seals[side][std::min<int>(prev.seals[side], 25)];
+            h ^= z.seals[side][std::min<int>(st.seals[side], 25)];
+            h ^= z.hEdge[a][b][1];
+            h ^= z.hEdge[a][b + 1][1];
+            h ^= z.hCenter[a][b][1];
+        } else if (k == MoveKind::SEAL_V) {
+            h ^= z.seals[side][std::min<int>(prev.seals[side], 25)];
+            h ^= z.seals[side][std::min<int>(st.seals[side], 25)];
+            h ^= z.vEdge[a][b][1];
+            h ^= z.vEdge[a + 1][b][1];
+            h ^= z.vCenter[a][b][1];
+        }
+        if (prev.lawTurns[side] > 0) {
+            h ^= z.law[side][std::min<int>(prev.lawType[side], 3)][std::min<int>(prev.lawTurns[side], 3)];
+            h ^= z.law[side][std::min<int>(st.lawType[side], 3)][std::min<int>(st.lawTurns[side], 3)];
+        }
+        if (prev.chainedTurns[side] > 0) {
+            h ^= z.chained[side][1];
+            h ^= z.chained[side][0];
+        }
+        st.hash = h;
+    } else {
+        st.hash = computeHash(st);
+    }
     return st;
+}
+
+inline std::vector<std::pair<int, int>> extractShortestPath(const GameState& st, int side) {
+    std::vector<std::pair<int, int>> path;
+    uint8_t distMap[NUM_CELLS]{};
+    const int d0 = bfsGoalMap(st, side, distMap);
+    if (d0 >= 255) return path;
+
+    int r = st.pR[side], c = st.pC[side];
+    const int goalR = (side == 0) ? 0 : (GRID_N - 1);
+    path.emplace_back(r, c);
+    for (int step = 0; step < GRID_N * GRID_N && r != goalR; ++step) {
+        const int idx = cellIdx(r, c);
+        const uint8_t d = distMap[idx];
+        if (d == 255 || d == 0) break;
+        if (r > 0 && st.hEdge[r - 1][c] == 0 && distMap[idx - GRID_N] == d - 1) { --r; path.emplace_back(r, c); continue; }
+        if (r < GRID_N - 1 && st.hEdge[r][c] == 0 && distMap[idx + GRID_N] == d - 1) { ++r; path.emplace_back(r, c); continue; }
+        if (c > 0 && st.vEdge[r][c - 1] == 0 && distMap[idx - 1] == d - 1) { --c; path.emplace_back(r, c); continue; }
+        if (c < GRID_N - 1 && st.vEdge[r][c] == 0 && distMap[idx + 1] == d - 1) { ++c; path.emplace_back(r, c); continue; }
+        break;
+    }
+    return path;
 }
 
 // Rebuilds hEdge/vEdge/hCenter/vCenter cleanly from sealList + vines (used when importing JSON state)
@@ -877,6 +942,7 @@ inline void rebuildEdges(GameState& st) {
             }
         }
     }
+    st.hash = computeHash(st);
 }
 
 inline const char* shapeName(SealShape s) {

@@ -312,6 +312,23 @@ inline const char* moveKindStr(MoveKind k) {
     return "STEP";
 }
 
+inline std::string serializePathsJSON(const GameState& st) {
+    std::ostringstream os;
+    os << "[";
+    for (int side = 0; side < 2; ++side) {
+        if (side) os << ",";
+        auto path = extractShortestPath(st, side);
+        os << "[";
+        for (size_t i = 0; i < path.size(); ++i) {
+            if (i) os << ",";
+            os << "[" << path[i].first << "," << path[i].second << "]";
+        }
+        os << "]";
+    }
+    os << "]";
+    return os.str();
+}
+
 inline std::string serializeMovesArray(GameState& st) {
     Move moves[MAX_MOVES];
     const int n = generateMoves(st, moves, false);
@@ -496,17 +513,61 @@ inline int runSelfTestsAndBench(SearchEngine& engine) {
         check(!engine.isRunning(), "Ponder stops cleanly on stop()");
     }
 
-    // 8. 3.5s Multi-threaded Benchmark (8 threads, Multi-PV 3)
+    // 8. Incremental Zobrist hash exactness
+    {
+        GameState hSt;
+        rebuildEdges(hSt);
+        bool hashOk = (hSt.hash == computeHash(hSt));
+        hSt.pathway[0] = static_cast<uint8_t>(Pathway::DOOR);
+        hSt.pathway[1] = static_cast<uint8_t>(Pathway::JUSTICIAR);
+        rebuildEdges(hSt);
+
+        hSt = applyMove(hSt, makeMove(MoveKind::STEP, 9, 5));
+        hashOk = hashOk && (hSt.hash == computeHash(hSt));
+        hSt = applyMove(hSt, makeMove(MoveKind::SEAL_H, 8, 5));
+        hashOk = hashOk && (hSt.hash == computeHash(hSt));
+        hSt = applyMove(hSt, makeMove(MoveKind::SEAL_V, 2, 4));
+        hashOk = hashOk && (hSt.hash == computeHash(hSt));
+        hSt = applyMove(hSt, makeMove(MoveKind::PWR_JUSTICIAR, int(LawType::NO_SEALS), 0));
+        hashOk = hashOk && (hSt.hash == computeHash(hSt));
+        hSt = applyMove(hSt, makeMove(MoveKind::STEP, 8, 5));
+        hashOk = hashOk && (hSt.hash == computeHash(hSt));
+        hSt = applyMove(hSt, makeMove(MoveKind::PWR_DOOR, 7, 5));
+        hashOk = hashOk && (hSt.hash == computeHash(hSt));
+        check(hashOk, "Incremental Zobrist hash matches computeHash across moves");
+    }
+
+    // 9. Shortest path extraction
+    {
+        GameState pSt;
+        rebuildEdges(pSt);
+        auto p0 = extractShortestPath(pSt, 0);
+        auto p1 = extractShortestPath(pSt, 1);
+        check(p0.size() == 11 && p0.back().first == 0 && p1.size() == 11 && p1.back().first == 10,
+              "Shortest path extraction returns valid goal paths");
+    }
+
+    // 10. 3.5s Multi-threaded Benchmarks (8 threads, Multi-PV 3 and Multi-PV 1)
     {
         engine.clearTT();
         GameState bSt;
-        SearchInfo finalInfo;
+        rebuildEdges(bSt);
+        SearchInfo finalInfo3;
         engine.startSearch(bSt, 3500, 3, 8, false, [&](const SearchInfo& info, bool isFinal) {
-            if (isFinal) finalInfo = info;
+            if (isFinal) finalInfo3 = info;
         }, false);
-        std::cout << serializeSearchInfo(finalInfo, bSt, "bench") << "\n";
-        check(finalInfo.depth >= 4 && finalInfo.nodes > 50000,
-              "3.5s 8-thread benchmark completed >= depth 4 with high throughput");
+        std::cout << serializeSearchInfo(finalInfo3, bSt, "bench") << "\n";
+        check(finalInfo3.depth >= 4 && finalInfo3.nodes > 50000,
+              "3.5s 8-thread Multi-PV 3 benchmark completed >= depth 4");
+
+        engine.clearTT();
+        SearchInfo finalInfo1;
+        engine.startSearch(bSt, 3500, 1, 8, false, [&](const SearchInfo& info, bool isFinal) {
+            if (isFinal) finalInfo1 = info;
+        }, false);
+        std::cout << serializeSearchInfo(finalInfo1, bSt, "bench_1pv") << "\n";
+        check(finalInfo1.depth >= 5 && finalInfo1.nodes > 50000,
+              "3.5s 8-thread Multi-PV 1 benchmark completed >= depth 5");
     }
 
     return failures;
@@ -571,12 +632,14 @@ int main(int argc, char** argv) {
                 if (const auto* r2 = rules->get("giantCostsSeal")) st.rules.giantCostsSeal = r2->asBool(false) ? 1 : 0;
                 if (const auto* r3 = rules->get("emperorLastTwoLanes")) st.rules.emperorLastTwoLanes = r3->asBool(true) ? 1 : 0;
             }
+            rebuildEdges(st);
             const int d0 = bfsDist(st, 0);
             const int d1 = bfsDist(st, 1);
             std::ostringstream os;
             os << "{\"type\":\"state\",\"state\":" << serializeStateJSON(st)
                << ",\"dist\":[" << d0 << "," << d1 << "]"
                << ",\"winner\":" << winnerOf(st)
+               << ",\"paths\":" << serializePathsJSON(st)
                << ",\"moves\":" << serializeMovesArray(st) << "}";
             emit(os.str());
         } else if (cmd == "legal") {
@@ -591,7 +654,27 @@ int main(int argc, char** argv) {
             std::ostringstream os;
             os << "{\"type\":\"legal\",\"dist\":[" << d0 << "," << d1 << "]"
                << ",\"winner\":" << winnerOf(st)
+               << ",\"paths\":" << serializePathsJSON(st)
                << ",\"moves\":" << serializeMovesArray(st) << "}";
+            emit(os.str());
+        } else if (cmd == "preview") {
+            const auto* stVal = msg.get("state");
+            const auto* mvVal = msg.get("move");
+            if (!stVal || !mvVal) {
+                emit("{\"type\":\"error\",\"message\":\"Missing state or move\"}");
+                continue;
+            }
+            GameState st = parseGameState(*stVal);
+            const int oldD0 = bfsDist(st, 0);
+            const int oldD1 = bfsDist(st, 1);
+            const Move m = static_cast<Move>(mvVal->asInt(0));
+            GameState nextSt = applyMove(st, m);
+            const int d0 = bfsDist(nextSt, 0);
+            const int d1 = bfsDist(nextSt, 1);
+            std::ostringstream os;
+            os << "{\"type\":\"preview\",\"dist\":[" << d0 << "," << d1 << "]"
+               << ",\"delta\":[" << (d0 - oldD0) << "," << (d1 - oldD1) << "]"
+               << ",\"paths\":" << serializePathsJSON(nextSt) << "}";
             emit(os.str());
         } else if (cmd == "apply") {
             const auto* stVal = msg.get("state");
@@ -623,6 +706,7 @@ int main(int argc, char** argv) {
             os << "{\"type\":\"state\",\"state\":" << serializeStateJSON(nextSt)
                << ",\"dist\":[" << d0 << "," << d1 << "]"
                << ",\"winner\":" << winnerOf(nextSt)
+               << ",\"paths\":" << serializePathsJSON(nextSt)
                << ",\"moves\":" << serializeMovesArray(nextSt) << "}";
             emit(os.str());
         } else if (cmd == "go" || cmd == "ponder") {

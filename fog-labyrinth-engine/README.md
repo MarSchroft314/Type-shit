@@ -1,8 +1,8 @@
-# Fog Labyrinth Engine
+# Fog Labyrinth Engine v2
 
-A standalone, multi-threaded C++20 analysis engine (Stockfish-style Alpha-Beta + PVS + LMR + Lazy SMP + Pondering) and live local browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
+A standalone, multi-threaded C++20 analysis engine (Stockfish-style Alpha-Beta + PVS + LMR + Lazy SMP + incremental Zobrist + Pondering) and live browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
 
-> **Note:** Intended for post-match analysis, pathway trap study, and offline practice.
+> **Note:** Intended for post-match analysis, pathway trap study, and offline sparring/practice.
 
 ## Quick Start
 
@@ -21,32 +21,26 @@ node .\server\server.mjs
 
 Then open `http://127.0.0.1:8765`.
 
-To run the engine self-tests and 3.5s multi-threaded benchmark:
+To run the 14 engine self-tests and 3.5s multi-threaded benchmarks:
 
 ```powershell
 .\engine\engine.exe --bench
 ```
 
-## Controls & Shortcuts
+## v2 Features & Controls
 
-- **Click a highlighted tile**: Step / face-to-face leap
-- **Hover & click any groove**: Place a 2-tile Seal (1-click, no drag/rotate needed)
-- **Use Power button**: Enter targeting mode for the active player's Duel Pathway (`Door`, `Tyrant`, `Error`, `Sun`, `Twilight Giant`, `Black Emperor`, `Spectator`, `Death`, `Justiciar`, `Chained`, `Moon`, `Mother`)
+- **User POV ↔ Enemy POV (`F`)**: 180° board, coordinate, Seal, and Eval Bar flip
+- **Control Modes (`Mirror` | `Threat` | `Spar vs AI`)**: Control both sides from User POV, run full Enemy Threat Analysis, or play vs. the engine
+- **Spirit Vision (`V`)**: Live shortest-path overlays for both players + hover detour preview (`Detour: You +N · Rival +M`)
+- **Visual PV Explorer**: Hover Multi-PV rows for numbered `1 → 2 → 3` arrows, or click any PV chip to preview future board states
+- **Edit Board**: Move pawns, toggle/erase Seals, and customize Seal counts or used powers mid-game
+- **Match Replay & Export/Import**: Scrub with `⏮` / `←` / `→` / `⏭` or copy/paste match JSON
+- **1-PV / 3-PV Switch**: Toggle between max single-line depth and Top 3 candidate lines
 - **Right-click any Seal**: Toggle a suspected `Spectator` decoy Seal on/off
-- **Spacebar**: Apply the `#1 Recommended Move` (and automatically start **Pondering** during the rival's turn)
-- **Z / Y**: Undo / Redo
-- **R**: Re-analyze position
-- **Esc**: Cancel active power targeting
+- **Spacebar / R / Esc**: Play `#1` move / Re-analyze / Cancel targeting or preview
 
 ## Rule Toggles (`Rules` button in top bar)
 
 - **Chained blocks whole turn** (default off: blocks steps only)
 - **Twilight Giant costs 1 Seal** (default off: free Pathway power)
 - **Black Emperor last-2-lanes restriction** (default on: cannot rotate in the outermost 2 lanes on either side)
-
-## Planned v2 Roadmap
-
-- **User POV / Enemy POV (`F`)** + **Enemy Move Control / Sparring Modes**
-- **Incremental Zobrist Hashing & Opening Symmetry Pruning** for faster 3.5s depth
-- **Spirit Vision** (live shortest-path overlay + Seal detour `+N` preview)
-- **Visual PV Explorer**, **Mid-Game Board Editor**, and **Match Replay Export**

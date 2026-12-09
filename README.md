@@ -1,4 +1,4 @@
-# Fog Labyrinth Engine
+# Fog Labyrinth Engine v2
 
 A standalone, Stockfish-style **C++20 multi-core analysis engine** and live browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways), located in [`fog-labyrinth-engine/`](./fog-labyrinth-engine).
 
@@ -6,19 +6,34 @@ A standalone, Stockfish-style **C++20 multi-core analysis engine** and live brow
 
 ---
 
-## Key Features & Engine Architecture
+## What's New in v2
+
+- **User POV ↔ Enemy POV (`F`)**: Flip the entire `11×11` board, coordinates, Seals, Moon fog, Mother vines, player cards, and Eval Bar 180°.
+- **Control Modes (`Mirror` | `Threat` | `Spar vs AI`)**:
+  - **Mirror**: Control both Your moves and Enemy moves from User POV (or Enemy POV) with distinct Gold vs. Crimson turn cues.
+  - **Threat**: Run full search on Enemy turns to uncover their best traps and counter-Seals.
+  - **Spar vs AI**: Play the bottom POV side while the engine automatically plays the opposite side.
+- **Spirit Vision (`V`)**: Live dotted shortest-path lines for both pawns, plus a Seal hover detour badge (`Detour: You +0 · Rival +4`) and rerouted preview paths.
+- **Visual PV Explorer**: Hover any Multi-PV row to draw numbered `1 → 2 → 3` board arrows, or click any move chip inside a PV line to preview the future board state (`Commit Line` or `Esc` to exit).
+- **Mid-Game Board Editor**: Drag/place pawns, toggle H/V Seals, erase Seals, and adjust Seal counts, used powers, and turn order.
+- **Timeline Replay & Match Export/Import**: Scrub through every ply (`⏮` / `←` / `→` / `⏭`) or copy/paste full JSON match logs.
+- **1-PV / 3-PV Toggle + Faster Engine**: Incremental Zobrist hashing, opening symmetry pruning, and tightened tactical Seal pruning push 3.5s 8-thread search to **Depth 6 at ~925k nodes/sec**.
+
+---
+
+## Engine Architecture & Verified Benchmark
 
 - **Native C++20 Search Core** (`engine/engine.exe`):
   - **Iterative Deepening** + **Aspiration Windows**
   - **Principal Variation Search (PVS)** + **Late Move Reductions (LMR)** + tactical extensions
-  - **Lazy SMP Multi-Threading** sharing a **64 MB lock-free XOR-keyed Zobrist Transposition Table**
-  - **Fast-path Wall Legality**: O(1) overlap/cross check + touch-count cycle check (skips BFS on non-looping Seals)
-  - **Multi-PV (Top 3 Lines)** with evaluation score, depth, NPS, and full Principal Variation sequences
-  - **Pondering**: thinks continuously during the rival's turn to warm the Transposition Table
-- **Verified Benchmark (8 Threads, Multi-PV 3, 3.5s)**:
-  - **~858,772 nodes/sec** (`3,017,728` nodes in `3,514 ms`, Depth 5 across 3 root lines on the opening `11×11` position)
-- **Zero-Dependency Local Bridge & Dark Mirror UI**:
-  - Built-in Node.js HTTP + SSE server (`server/server.mjs`) streaming live engine telemetry to `ui/` (`http://127.0.0.1:8765`)
+  - **Lazy SMP Multi-Threading** sharing a **64 MB lock-free XOR-keyed incremental Zobrist Transposition Table**
+  - **Fast-path Wall Legality**: O(1) overlap/cross check + touch-count cycle check
+  - **Multi-PV (`1-PV` or `3-PV`)** & **Pondering** during the rival's turn
+- **Verified Benchmark (8 Threads, 3.5s, Opening `11×11` Position)**:
+  - **Multi-PV 3**: **Depth 6**, `3,243,008` nodes in `3,506 ms` (**924,988 nodes/sec**)
+  - **Multi-PV 1**: **Depth 6**, `3,148,800` nodes in `3,517 ms` (**895,308 nodes/sec**)
+- **Zero-Dependency Local Bridge & Dark UI**:
+  - Node.js HTTP + SSE server (`server/server.mjs`) streaming live engine updates to `ui/` (`http://127.0.0.1:8765`)
 
 ---
 
@@ -66,7 +81,7 @@ node .\server\server.mjs
 
 Then open **`http://127.0.0.1:8765`** in your browser.
 
-To run the built-in self-tests and 3.5s benchmark directly:
+To run the built-in self-tests and 3.5s benchmarks directly:
 
 ```powershell
 .\engine\engine.exe --bench
@@ -80,22 +95,14 @@ To run the built-in self-tests and 3.5s benchmark directly:
 - **Hover & click any groove**: Place a 2-tile Seal (1-click, no drag/rotate needed)
 - **Use Power button**: Enter interactive targeting mode for the active player's Pathway
 - **Right-click any Seal**: Toggle a suspected `Spectator` decoy Seal on/off
-- **Spacebar**: Apply the `#1 Recommended Move` (and auto-start **Pondering** on the rival's turn)
-- **Z / Y**: Undo / Redo
+- **F**: Flip between **User POV** and **Enemy POV**
+- **V**: Toggle **Spirit Vision** (shortest paths + Seal hover detour preview)
+- **Spacebar**: Apply the `#1 Recommended Move` (and auto-start **Pondering** on the rival's turn in Mirror mode)
+- **← / →** (or **Z / Y**): Scrub backward / forward through match history
 - **R**: Re-analyze current position
-- **Esc**: Cancel active power targeting
+- **Esc**: Cancel active power targeting or exit PV Explorer preview
 
 ### Rule Toggles (`Rules` button in top bar)
 - **Chained blocks whole turn** *(default off: blocks steps only)*
 - **Twilight Giant also costs 1 Seal** *(default off: free Pathway power)*
 - **Black Emperor cannot rotate in last 2 lanes** *(default on)*
-
----
-
-## Planned v2 Roadmap
-
-- **User POV & Enemy POV Toggle (`F`)**: Flip board orientation, row/col coordinates, and eval bar perspective 180°, plus dedicated Enemy Threat Analysis and Sparring (Play vs Engine) modes where the user can control enemy moves or test counter-lines.
-- **Engine Speed Boost**: Incremental Zobrist hashing, opening symmetry pruning, and adaptive Multi-PV to push 3.5s search deeper.
-- **Spirit Vision**: Live shortest-path overlays for both pawns and hover detour preview (`+N` steps added to rival) before placing a Seal.
-- **Visual PV Explorer**: Step through predicted Multi-PV sequences directly on the board with numbered arrows.
-- **Mid-Game Board Editor & Replay Export**: Drag pawns/Seals to set up any ongoing Duel position and export/step through match logs.

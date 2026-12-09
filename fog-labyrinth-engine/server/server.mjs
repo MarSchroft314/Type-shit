@@ -215,6 +215,13 @@ const server = http.createServer(async (req, res) => {
             return;
         }
 
+        if (req.method === 'POST' && urlPath === '/api/preview') {
+            const body = await readJsonBody(req);
+            const out = await bridge.sendSync({ cmd: 'preview', state: body.state, move: body.move });
+            sendJson(res, 200, out);
+            return;
+        }
+
         if (req.method === 'POST' && urlPath === '/api/apply') {
             const body = await readJsonBody(req);
             await bridge.sendSync({ cmd: 'stop' });

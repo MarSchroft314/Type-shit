@@ -158,6 +158,7 @@ struct GameState {
     SealEntry sealList[MAX_SEALS_LIST]{};
     MotherVine vines[2]{}; // 0 = P0's vine, 1 = P1's vine
     MoonFog fogs[2]{};     // 0 = P0's fog, 1 = P1's fog
+    uint64_t hash = 0;
 };
 
 inline const char* pathwayName(Pathway p) {

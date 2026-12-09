@@ -93,15 +93,18 @@ public:
         const uint64_t budget = pondering ? 0ULL : static_cast<uint64_t>(std::max(50, movetimeMs));
         const auto t0 = std::chrono::steady_clock::now();
 
+        GameState rs = rootState;
+        if (rs.hash == 0) rs.hash = computeHash(rs);
+
         if (!async) {
-            runCoordinator(rootState, budget, multipv, numThreads, pondering, t0, std::move(cb));
+            runCoordinator(rs, budget, multipv, numThreads, pondering, t0, std::move(cb));
             running_.store(false, std::memory_order_release);
             return;
         }
 
         // Launch coordinator thread which spawns helpers and cleans them up before firing isFinal
-        workers_.emplace_back([this, rootState, budget, multipv, numThreads, pondering, t0, cb = std::move(cb)]() mutable {
-            runCoordinator(rootState, budget, multipv, numThreads, pondering, t0, std::move(cb));
+        workers_.emplace_back([this, rs, budget, multipv, numThreads, pondering, t0, cb = std::move(cb)]() mutable {
+            runCoordinator(rs, budget, multipv, numThreads, pondering, t0, std::move(cb));
             running_.store(false, std::memory_order_release);
         });
     }
@@ -259,7 +262,7 @@ private:
             pickNextMove(moves, scores, i, count);
             const Move m = moves[i];
             const GameState child = applyMove(st, m);
-            const uint64_t childKey = computeHash(child);
+            const uint64_t childKey = child.hash;
 
             int ext = 0;
             if (depth <= 3 && ply < MAX_PLY - 6) {
@@ -367,7 +370,7 @@ private:
         ctx.startTime = t0;
         ctx.timeBudgetMs = budget;
 
-        const uint64_t rootKey = computeHash(rootState);
+        const uint64_t rootKey = rootState.hash;
         PVList dummyPV;
         for (int depth = 1 + (threadId % 2); depth <= 28; ++depth) {
             alphaBeta(ctx, rootState, rootKey, depth, 0, -INF_SCORE, INF_SCORE, dummyPV);
@@ -386,11 +389,29 @@ private:
 
         // Generate all legal root moves (unpruned so we never miss a tactical option at root)
         Move rawMoves[MAX_MOVES];
-        const int rootCount = generateMoves(rootState, rawMoves, false);
+        int rootCount = generateMoves(rootState, rawMoves, false);
         if (rootCount == 0) {
             SearchInfo emptyInfo{};
             if (cb) cb(emptyInfo, true);
             return;
+        }
+
+        // Opening horizontal symmetry pruning when board is completely mirror-symmetric
+        if (rootState.pC[0] == 5 && rootState.pC[1] == 5 && rootState.sealCount == 0 &&
+            !rootState.vines[0].active && !rootState.vines[1].active &&
+            !rootState.fogs[0].active && !rootState.fogs[1].active) {
+            int kept = 0;
+            for (int i = 0; i < rootCount; ++i) {
+                const Move m = rawMoves[i];
+                const MoveKind mk = moveKind(m);
+                const int b = moveB(m);
+                bool drop = false;
+                if ((mk == MoveKind::STEP || mk == MoveKind::PWR_TYRANT || mk == MoveKind::PWR_MOTHER || mk == MoveKind::PWR_MOON) && b > 5) drop = true;
+                else if ((mk == MoveKind::SEAL_H || mk == MoveKind::SEAL_V || mk == MoveKind::PWR_GIANT_V || mk == MoveKind::PWR_SPECTATOR_H || mk == MoveKind::PWR_SPECTATOR_V) && b > 4) drop = true;
+                else if (mk == MoveKind::PWR_GIANT_H && b > 3) drop = true;
+                if (!drop) rawMoves[kept++] = m;
+            }
+            if (kept > 0) rootCount = kept;
         }
 
         struct RootMove {
@@ -462,7 +483,7 @@ private:
                     for (int idx = pvIdx; idx < rootCount; ++idx) {
                         const Move m = rootMoves[idx].move;
                         const GameState child = applyMove(rootState, m);
-                        const uint64_t childKey = computeHash(child);
+                        const uint64_t childKey = child.hash;
                         PVList childPV;
 
                         int score = 0;
@@ -541,7 +562,7 @@ private:
             bestCompletedDepth = depth;
 
             // Update TT for root
-            tt_.store(computeHash(rootState), 0, depth, rootMoves[0].score, TT_EXACT, rootMoves[0].move);
+            tt_.store(rootState.hash, 0, depth, rootMoves[0].score, TT_EXACT, rootMoves[0].move);
 
             // Emit live info update
             if (cb) {
