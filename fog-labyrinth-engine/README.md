@@ -1,13 +1,14 @@
 # Fog Labyrinth Engine
 
-A standalone, multi-threaded C++20 analysis engine (Stockfish-style Alpha-Beta + PVS + LMR + Lazy SMP + Pondering) and live local browser mirror board for **Fog Labyrinth Duel** (11×11 Quoridor + 12 Duel Pathways).
+A standalone, multi-threaded C++20 analysis engine (Stockfish-style Alpha-Beta + PVS + LMR + Lazy SMP + Pondering) and live local browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
+
+> **Note:** Intended for post-match analysis, pathway trap study, and offline practice.
 
 ## Quick Start
 
-From PowerShell:
+From PowerShell inside `fog-labyrinth-engine`:
 
 ```powershell
-cd "C:\Users\ASUS TUF\fog-labyrinth-engine"
 .\start.ps1
 ```
 
@@ -19,6 +20,12 @@ node .\server\server.mjs
 ```
 
 Then open `http://127.0.0.1:8765`.
+
+To run the engine self-tests and 3.5s multi-threaded benchmark:
+
+```powershell
+.\engine\engine.exe --bench
+```
 
 ## Controls & Shortcuts
 
@@ -36,3 +43,10 @@ Then open `http://127.0.0.1:8765`.
 - **Chained blocks whole turn** (default off: blocks steps only)
 - **Twilight Giant costs 1 Seal** (default off: free Pathway power)
 - **Black Emperor last-2-lanes restriction** (default on: cannot rotate in the outermost 2 lanes on either side)
+
+## Planned v2 Roadmap
+
+- **User POV / Enemy POV (`F`)** + **Enemy Move Control / Sparring Modes**
+- **Incremental Zobrist Hashing & Opening Symmetry Pruning** for faster 3.5s depth
+- **Spirit Vision** (live shortest-path overlay + Seal detour `+N` preview)
+- **Visual PV Explorer**, **Mid-Game Board Editor**, and **Match Replay Export**
