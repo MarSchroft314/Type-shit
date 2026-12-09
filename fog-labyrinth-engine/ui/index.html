@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fog Labyrinth Engine — Stockfish-Style Duel Analyzer</title>
+    <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-badge">FOG LABYRINTH ENGINE</span>
+            <span class="brand-sub">11×11 Duel Analyzer · Native Multi-Core C++</span>
+        </div>
+        <div class="top-controls">
+            <label class="ctrl-group">
+                <span>Think</span>
+                <div class="preset-group" id="timePresets">
+                    <button class="btn-chip" data-ms="1000">1s</button>
+                    <button class="btn-chip" data-ms="3000">3s</button>
+                    <button class="btn-chip active" data-ms="3500">3.5s</button>
+                    <button class="btn-chip" data-ms="4000">4s</button>
+                    <button class="btn-chip" data-ms="8000">8s</button>
+                    <button class="btn-chip" data-ms="0">∞</button>
+                </div>
+            </label>
+            <label class="ctrl-group">
+                <span>Threads</span>
+                <select id="threadsSelect">
+                    <option value="2">2</option>
+                    <option value="4">4</option>
+                    <option value="8" selected>8</option>
+                    <option value="12">12</option>
+                    <option value="16">16</option>
+                </select>
+            </label>
+            <label class="toggle-pill" title="Think continuously during rival's turn">
+                <input type="checkbox" id="ponderToggle" checked />
+                <span>Ponder</span>
+            </label>
+            <button id="btnRulesToggle" class="btn-secondary">Rules</button>
+            <button id="btnNewMatch" class="btn-primary">New Match</button>
+        </div>
+    </header>
+
+    <section id="rulesDrawer" class="rules-drawer hidden">
+        <div class="rules-inner">
+            <label class="rule-check">
+                <input type="checkbox" id="ruleChainedAll" />
+                <span><strong>Chained</strong> blocks whole turn (unchecked = blocks steps only)</span>
+            </label>
+            <label class="rule-check">
+                <input type="checkbox" id="ruleGiantSeal" />
+                <span><strong>Twilight Giant</strong> also costs 1 Seal from hand</span>
+            </label>
+            <label class="rule-check">
+                <input type="checkbox" id="ruleEmperorLanes" checked />
+                <span><strong>Black Emperor</strong> cannot rotate in last 2 lanes</span>
+            </label>
+            <span class="rules-hint">Apply changes with <strong>New Match</strong> or toggle mid-game.</span>
+        </div>
+    </section>
+
+    <main class="workspace">
+        <!-- Left: Eval Bar -->
+        <aside class="eval-bar-wrap" title="Evaluation from You (Gold) perspective">
+            <div class="eval-label-top" id="evalLabelTop"></div>
+            <div class="eval-bar">
+                <div class="eval-fill-p1" id="evalFillP1" style="height: 50%"></div>
+                <div class="eval-midline"></div>
+            </div>
+            <div class="eval-label-bot" id="evalLabelBot">+0.4</div>
+        </aside>
+
+        <!-- Center: Player Cards + 11x11 Mirror Board -->
+        <section class="board-column">
+            <!-- Top Rival Card (P1 Crimson) -->
+            <div class="player-card rival-card" id="cardP1">
+                <div class="player-id">
+                    <div class="pawn-dot p1-dot"></div>
+                    <div>
+                        <div class="player-title">
+                            Rival (Top → Row 1)
+                            <span class="turn-pill hidden" id="turnP1">TO MOVE</span>
+                        </div>
+                        <div class="player-meta">
+                            <select id="pathwayP1" class="pathway-select"></select>
+                            <span class="dist-badge" id="distP1">10 to go</span>
+                            <span class="status-badge hidden" id="statusP1"></span>
+                        </div>
+                    </div>
+                </div>
+                <div class="player-right">
+                    <div class="seal-pips" id="pipsP1"></div>
+                    <button class="btn-power" id="btnPowerP1">Use Power</button>
+                </div>
+            </div>
+
+            <!-- Interactive 11x11 Board -->
+            <div class="board-shell">
+                <div class="board-frame" id="boardFrame">
+                    <div class="board-grid" id="boardGrid"></div>
+                    <svg class="board-overlay" id="boardOverlay" viewBox="0 0 540 540" preserveAspectRatio="none"></svg>
+                </div>
+                <div class="power-banner hidden" id="powerBanner">
+                    <span id="powerBannerText">Targeting power...</span>
+                    <button id="btnCancelPower" class="btn-chip">Cancel (Esc)</button>
+                </div>
+            </div>
+
+            <!-- Bottom Your Card (P0 Gold) -->
+            <div class="player-card you-card" id="cardP0">
+                <div class="player-id">
+                    <div class="pawn-dot p0-dot"></div>
+                    <div>
+                        <div class="player-title">
+                            You (Bottom → Row 11)
+                            <span class="turn-pill" id="turnP0">TO MOVE</span>
+                        </div>
+                        <div class="player-meta">
+                            <select id="pathwayP0" class="pathway-select"></select>
+                            <span class="dist-badge" id="distP0">10 to go</span>
+                            <span class="status-badge hidden" id="statusP0"></span>
+                        </div>
+                    </div>
+                </div>
+                <div class="player-right">
+                    <div class="seal-pips" id="pipsP0"></div>
+                    <button class="btn-power" id="btnPowerP0">Use Power</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Right: Stockfish Analysis Panel -->
+        <aside class="analysis-panel">
+            <div class="panel-header">
+                <div>
+                    <div class="panel-title">Engine Analysis</div>
+                    <div class="engine-status" id="engineStatus">
+                        <span class="status-dot idle" id="statusDot"></span>
+                        <span id="statusText">Ready</span>
+                    </div>
+                </div>
+                <div class="panel-actions">
+                    <button id="btnAnalyze" class="btn-secondary" title="Re-analyze position (R)">Analyze</button>
+                    <button id="btnStop" class="btn-secondary" title="Stop thinking">Stop</button>
+                </div>
+            </div>
+
+            <!-- Telemetry -->
+            <div class="telemetry-grid">
+                <div class="stat-box">
+                    <div class="stat-k">Eval</div>
+                    <div class="stat-v" id="statEval">+0.42</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-k">Depth</div>
+                    <div class="stat-v" id="statDepth">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-k">Speed</div>
+                    <div class="stat-v" id="statNps">—</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-k">Nodes / Time</div>
+                    <div class="stat-v" id="statNodes">—</div>
+                </div>
+            </div>
+
+            <!-- Best Move Callout -->
+            <div class="best-move-card">
+                <div class="best-move-head">
+                    <span class="best-tag">#1 RECOMMENDED MOVE</span>
+                    <button id="btnApplyBest" class="btn-apply" title="Apply Best Move (Spacebar)">Apply (Space)</button>
+                </div>
+                <div class="best-move-name" id="bestMoveName">Click Analyze or make a move</div>
+            </div>
+
+            <!-- Multi-PV Top 3 Lines -->
+            <div class="section-label">Top Candidate Lines (Multi-PV 3)</div>
+            <div class="multipv-list" id="multipvList">
+                <div class="empty-hint">Waiting for engine analysis...</div>
+            </div>
+
+            <!-- Quick Actions & History -->
+            <div class="quick-bar">
+                <button id="btnUndo" class="btn-secondary" title="Undo (Z)">↶ Undo (Z)</button>
+                <button id="btnRedo" class="btn-secondary" title="Redo (Y)">↷ Redo (Y)</button>
+                <button id="btnSwapTurn" class="btn-secondary" title="Toggle who starts first on empty board">Swap 1st</button>
+            </div>
+
+            <div class="section-label">Move History</div>
+            <div class="history-list" id="historyList"></div>
+
+            <div class="hotkeys-footer">
+                <span><kbd>Click Tile</kbd> Step</span>
+                <span><kbd>Click Groove</kbd> Seal</span>
+                <span><kbd>Right-Click Seal</kbd> Decoy</span>
+                <span><kbd>Space</kbd> Play #1</span>
+                <span><kbd>Z</kbd> Undo</span>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Justiciar Law Modal -->
+    <div id="justiciarModal" class="modal-backdrop hidden">
+        <div class="modal-card">
+            <h3>Justiciar — Choose 2-Turn Law</h3>
+            <p id="justiciarDesc">Select a restriction to place on your rival for 2 turns:</p>
+            <div class="modal-actions" id="justiciarButtons"></div>
+            <button id="btnCloseJusticiar" class="btn-secondary" style="margin-top: 10px; width: 100%;">Cancel</button>
+        </div>
+    </div>
+
+    <script src="/app.js"></script>
+</body>
+</html>
