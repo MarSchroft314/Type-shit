@@ -111,24 +111,49 @@ struct Homography {
     }
 };
 
+inline std::string jsonEscapeSimple(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 4);
+    for (char c : s) {
+        if (c == '"' || c == '\\') out.push_back('\\');
+        if (static_cast<unsigned char>(c) >= 32) out.push_back(c);
+    }
+    return out;
+}
+
 inline bool saveCalibration(const std::string& path, const Pt2 corners[4],
-                            const std::string& p0Pathway, const std::string& p1Pathway) {
+                            const std::string& p0Pathway, const std::string& p1Pathway,
+                            const std::string& windowTitle = "",
+                            const Pt2* relCorners = nullptr, bool hasRel = false) {
     std::ofstream os(path, std::ios::trunc);
     if (!os) return false;
     os << "{\n"
-       << "  \"p0Pathway\": \"" << p0Pathway << "\",\n"
-       << "  \"p1Pathway\": \"" << p1Pathway << "\",\n"
+       << "  \"p0Pathway\": \"" << jsonEscapeSimple(p0Pathway) << "\",\n"
+       << "  \"p1Pathway\": \"" << jsonEscapeSimple(p1Pathway) << "\",\n"
+       << "  \"windowTitle\": \"" << jsonEscapeSimple(windowTitle) << "\",\n"
+       << "  \"hasRel\": " << (hasRel ? "true" : "false") << ",\n"
        << "  \"corners\": [\n";
     for (int i = 0; i < 4; ++i) {
         os << "    {\"x\": " << corners[i].x << ", \"y\": " << corners[i].y << "}"
            << (i < 3 ? "," : "") << "\n";
     }
-    os << "  ]\n}\n";
+    os << "  ]";
+    if (hasRel && relCorners) {
+        os << ",\n  \"relCorners\": [\n";
+        for (int i = 0; i < 4; ++i) {
+            os << "    {\"x\": " << relCorners[i].x << ", \"y\": " << relCorners[i].y << "}"
+               << (i < 3 ? "," : "") << "\n";
+        }
+        os << "  ]";
+    }
+    os << "\n}\n";
     return true;
 }
 
 inline bool loadCalibration(const std::string& path, Pt2 corners[4],
-                            std::string& p0Pathway, std::string& p1Pathway) {
+                            std::string& p0Pathway, std::string& p1Pathway,
+                            std::string* outWindowTitle = nullptr,
+                            Pt2* outRelCorners = nullptr, bool* outHasRel = nullptr) {
     std::ifstream is(path);
     if (!is) return false;
     std::ostringstream ss;
@@ -148,19 +173,30 @@ inline bool loadCalibration(const std::string& path, Pt2 corners[4],
     };
     findStr("p0Pathway", p0Pathway);
     findStr("p1Pathway", p1Pathway);
+    if (outWindowTitle) findStr("windowTitle", *outWindowTitle);
 
-    size_t pos = txt.find("\"corners\"");
-    if (pos == std::string::npos) return false;
-    for (int i = 0; i < 4; ++i) {
-        size_t xp = txt.find("\"x\"", pos);
-        size_t yp = txt.find("\"y\"", pos);
-        if (xp == std::string::npos || yp == std::string::npos) return false;
-        size_t xc = txt.find(':', xp);
-        size_t yc = txt.find(':', yp);
-        if (xc == std::string::npos || yc == std::string::npos) return false;
-        corners[i].x = std::stod(txt.substr(xc + 1));
-        corners[i].y = std::stod(txt.substr(yc + 1));
-        pos = yc + 1;
+    auto parseQuad = [&](const std::string& key, Pt2 dst[4]) -> bool {
+        size_t pos = txt.find("\"" + key + "\"");
+        if (pos == std::string::npos) return false;
+        for (int i = 0; i < 4; ++i) {
+            size_t xp = txt.find("\"x\"", pos);
+            size_t yp = txt.find("\"y\"", pos);
+            if (xp == std::string::npos || yp == std::string::npos) return false;
+            size_t xc = txt.find(':', xp);
+            size_t yc = txt.find(':', yp);
+            if (xc == std::string::npos || yc == std::string::npos) return false;
+            dst[i].x = std::stod(txt.substr(xc + 1));
+            dst[i].y = std::stod(txt.substr(yc + 1));
+            pos = yc + 1;
+        }
+        return true;
+    };
+
+    if (!parseQuad("corners", corners)) return false;
+
+    if (outHasRel && outRelCorners) {
+        bool relFlag = (txt.find("\"hasRel\": true") != std::string::npos);
+        *outHasRel = relFlag && parseQuad("relCorners", outRelCorners);
     }
     return true;
 }

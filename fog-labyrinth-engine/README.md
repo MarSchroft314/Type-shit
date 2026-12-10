@@ -1,6 +1,6 @@
-# Fog Labyrinth Engine v2
+# Fog Labyrinth Engine v3
 
-A standalone, multi-threaded C++20 analysis engine (Stockfish-style Alpha-Beta + PVS + LMR + Lazy SMP + incremental Zobrist + Pondering) and live browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
+A standalone, multi-threaded C++20 analysis engine (Alpha-Beta + PVS + RFP + Razoring + Null-Move Pruning + History-LMR + Lazy SMP + incremental Zobrist + Pondering), live **Win32/GDI+ Control Panel + Window-Locked Overlay**, and browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
 
 > **Note:** Intended for post-match analysis, pathway trap study, and offline sparring/practice.
 
@@ -8,16 +8,17 @@ A standalone, multi-threaded C++20 analysis engine (Stockfish-style Alpha-Beta +
 
 ### Option 1: Built-In Native Control Panel + Live Overlay (`fog_overlay.exe`)
 
-Standalone dual-window app (clickable draggable Control Panel with live `11×11` Mini-Board + POV toggle + click-through Board Overlay over MuMu, `scrcpy`, Phone Link, or recordings):
+Standalone dual-window app (spawns cleanly on the right side of your screen; locks onto MuMu / `scrcpy` / Phone Link even when moved or resized):
 
 ```powershell
 .\start_overlay.ps1
 ```
 
 - **Click `Calibrate 4 Corners (F9)`** (or press **`F9`**): Click the 4 outer corners of the `11×11` tile grid (`TL → TR → BR → BL`, auto-saved to `calibration.json`; `Right-Click` or `Esc` to cancel)
-- **`POV: Auto | Your POV | Enemy POV`**: Flip the live Mini-Board 180° and inspect either Your best move or Enemy's best counter/threat
-- **`Grid` (`F4`)**: Toggle Debug Grid to verify corner alignment
-- **`You / Rival Pathway` (`F7` / `Shift+F7`)**, **`Analyze` (`F6`)**, **`Pause` (`F8`)**, **`Reset` (`F5`)**, **`Exit` (`F10`)**
+- **`Adjust`**: Drag any of the 4 corner handles 1–2px live over the `11×11` grid
+- **`POV: Auto | Your POV | Enemy POV`**: Flip the live Spirit-Vision Mini-Board 180° and inspect either Your best move or Enemy's best counter/threat
+- **Power / Law / Decoy Overrides**: Click `My Pwr`, `Opp Pwr`, or `Law` on the panel, or right-click any Seal on the Mini-Board to mark a `Spectator` decoy
+- **`#2 Arrow: ON/OFF`**, **`Grid` (`F4`)**, **`Analyze` (`F6`)**, **`Pause` (`F8`)**, **`Reset` (`F5`)**, **`Exit` (`F10`)**
 
 Rebuild from source with `.\build_overlay.ps1`.
 

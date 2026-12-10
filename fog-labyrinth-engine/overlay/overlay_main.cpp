@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -25,6 +26,7 @@ namespace fog_overlay {
 
 constexpr UINT WM_SEARCH_UPDATE = WM_APP + 1;
 constexpr UINT_PTR TIMER_SCAN_ID = 1001;
+constexpr UINT_PTR TIMER_TRACK_ID = 1002;
 
 enum HotkeyId {
     HK_CALIBRATE = 1,
@@ -42,19 +44,24 @@ enum BtnId {
     BTN_NONE = 0,
     BTN_CLOSE = 1,
     BTN_CALIBRATE = 2,
-    BTN_POV_AUTO = 3,
-    BTN_POV_USER = 4,
-    BTN_POV_ENEMY = 5,
-    BTN_PATH_P0 = 6,
-    BTN_PATH_P1 = 7,
-    BTN_TIME_1500 = 8,
-    BTN_TIME_3500 = 9,
-    BTN_TIME_5000 = 10,
-    BTN_ANALYZE = 11,
-    BTN_GRID = 12,
-    BTN_PAUSE = 13,
-    BTN_RESET = 14,
-    BTN_EXIT = 15
+    BTN_ADJUST = 3,
+    BTN_GRID = 4,
+    BTN_POV_AUTO = 5,
+    BTN_POV_USER = 6,
+    BTN_POV_ENEMY = 7,
+    BTN_PATH_P0 = 8,
+    BTN_PATH_P1 = 9,
+    BTN_PWR_USED_0 = 10,
+    BTN_PWR_USED_1 = 11,
+    BTN_LAW_CYCLE = 12,
+    BTN_TIME_1500 = 13,
+    BTN_TIME_3500 = 14,
+    BTN_TIME_5000 = 15,
+    BTN_TOGGLE_2ND = 16,
+    BTN_ANALYZE = 17,
+    BTN_PAUSE = 18,
+    BTN_RESET = 19,
+    BTN_EXIT = 20
 };
 
 static const std::array<fog::Pathway, 12> DUEL_PATHWAYS = {
@@ -72,6 +79,12 @@ static const std::array<fog::Pathway, 12> DUEL_PATHWAYS = {
     fog::Pathway::MOTHER
 };
 
+struct DecoyKey {
+    int r = 0, c = 0;
+    bool horiz = true;
+    bool operator==(const DecoyKey& o) const { return r == o.r && c == o.c && horiz == o.horiz; }
+};
+
 inline std::string getExeDir() {
     char buf[MAX_PATH]{};
     DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
@@ -86,6 +99,116 @@ inline std::wstring utf8ToWide(const std::string& s) {
     std::wstring w(sz > 0 ? sz - 1 : 0, L'\0');
     if (sz > 0) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), sz);
     return w;
+}
+
+inline std::string wideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    int sz = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    std::string s(sz > 0 ? sz - 1 : 0, '\0');
+    if (sz > 0) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), sz, nullptr, nullptr);
+    return s;
+}
+
+inline int getPngEncoderClsid(CLSID* pClsid) {
+    UINT num = 0, size = 0;
+    Gdiplus::GetImageEncodersSize(&num, &size);
+    if (size == 0) return -1;
+    std::vector<uint8_t> buf(size);
+    auto* pInfo = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
+    Gdiplus::GetImageEncoders(num, size, pInfo);
+    for (UINT j = 0; j < num; ++j) {
+        if (std::wcscmp(pInfo[j].MimeType, L"image/png") == 0) {
+            *pClsid = pInfo[j].Clsid;
+            return static_cast<int>(j);
+        }
+    }
+    return -1;
+}
+
+// ---------- GDI+ Vector Helpers (Zero broken Unicode) ----------
+inline void addRoundedRect(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r, float rad) {
+    const float d = std::min({rad * 2.0f, r.Width, r.Height});
+    if (d <= 0.5f) {
+        path.AddRectangle(r);
+        return;
+    }
+    path.AddArc(r.X, r.Y, d, d, 180.0f, 90.0f);
+    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270.0f, 90.0f);
+    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0.0f, 90.0f);
+    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+inline void fillRoundRect(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float rad, Gdiplus::Color col) {
+    Gdiplus::GraphicsPath p;
+    addRoundedRect(p, r, rad);
+    Gdiplus::SolidBrush br(col);
+    g.FillPath(&br, &p);
+}
+
+inline void drawRoundRect(Gdiplus::Graphics& g, const Gdiplus::RectF& r, float rad, Gdiplus::Color col, float w = 1.2f) {
+    Gdiplus::GraphicsPath p;
+    addRoundedRect(p, r, rad);
+    Gdiplus::Pen pen(col, w);
+    g.DrawPath(&pen, &p);
+}
+
+inline void drawTextClipped(Gdiplus::Graphics& g, const std::wstring& txt, const Gdiplus::Font& f,
+                            const Gdiplus::RectF& r, const Gdiplus::Brush& br,
+                            Gdiplus::StringAlignment hAlign = Gdiplus::StringAlignmentNear,
+                            Gdiplus::StringAlignment vAlign = Gdiplus::StringAlignmentCenter) {
+    Gdiplus::StringFormat sf(Gdiplus::StringFormatFlagsNoWrap);
+    sf.SetAlignment(hAlign);
+    sf.SetLineAlignment(vAlign);
+    sf.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+    g.DrawString(txt.c_str(), -1, &f, r, &sf, &br);
+}
+
+// ---------- Window Enumeration Helpers ----------
+struct FindWindowUnderPtCtx {
+    POINT pt{};
+    HWND ignore1 = nullptr;
+    HWND ignore2 = nullptr;
+    HWND found = nullptr;
+};
+
+inline BOOL CALLBACK enumTopWindowForPt(HWND hwnd, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<FindWindowUnderPtCtx*>(lParam);
+    if (hwnd == ctx->ignore1 || hwnd == ctx->ignore2) return TRUE;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc)) return TRUE;
+    if (rc.right - rc.left < 60 || rc.bottom - rc.top < 60) return TRUE;
+    if (PtInRect(&rc, ctx->pt)) {
+        // Ignore system desktop/worker windows if empty title and full screen
+        wchar_t cls[64]{};
+        GetClassNameW(hwnd, cls, 64);
+        if (std::wcscmp(cls, L"Progman") == 0 || std::wcscmp(cls, L"WorkerW") == 0) return TRUE;
+        ctx->found = hwnd;
+        return FALSE; // stop at topmost matching window
+    }
+    return TRUE;
+}
+
+struct FindWindowByTitleCtx {
+    std::string needle;
+    HWND ignore1 = nullptr;
+    HWND ignore2 = nullptr;
+    HWND found = nullptr;
+};
+
+inline BOOL CALLBACK enumWindowByTitle(HWND hwnd, LPARAM lParam) {
+    auto* ctx = reinterpret_cast<FindWindowByTitleCtx*>(lParam);
+    if (hwnd == ctx->ignore1 || hwnd == ctx->ignore2) return TRUE;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    wchar_t buf[256]{};
+    GetWindowTextW(hwnd, buf, 256);
+    std::string title = wideToUtf8(buf);
+    if (!title.empty() && title.find(ctx->needle) != std::string::npos) {
+        ctx->found = hwnd;
+        return FALSE;
+    }
+    return TRUE;
 }
 
 inline std::string observationSignature(const BoardObservation& obs) {
@@ -106,7 +229,11 @@ inline std::string observationSignature(const BoardObservation& obs) {
 inline fog::GameState buildStateFromObservation(const BoardObservation& obs,
                                                 const fog::GameState& prev,
                                                 fog::Pathway p0Path,
-                                                fog::Pathway p1Path) {
+                                                fog::Pathway p1Path,
+                                                const std::vector<DecoyKey>& decoys,
+                                                int manualLawOnRival = 0,
+                                                bool forcePowerUsed0 = false,
+                                                bool forcePowerUsed1 = false) {
     fog::GameState st;
     st.pR[0] = static_cast<uint8_t>(obs.p0R);
     st.pC[0] = static_cast<uint8_t>(obs.p0C);
@@ -114,15 +241,32 @@ inline fog::GameState buildStateFromObservation(const BoardObservation& obs,
     st.pC[1] = static_cast<uint8_t>(obs.p1C);
     st.pathway[0] = static_cast<uint8_t>(p0Path);
     st.pathway[1] = static_cast<uint8_t>(p1Path);
-    st.powerUsed[0] = prev.powerUsed[0];
-    st.powerUsed[1] = prev.powerUsed[1];
+    st.powerUsed[0] = (prev.powerUsed[0] || forcePowerUsed0) ? 1 : 0;
+    st.powerUsed[1] = (prev.powerUsed[1] || forcePowerUsed1) ? 1 : 0;
     st.rules = prev.rules;
+
+    if (manualLawOnRival > 0) {
+        st.lawType[1] = static_cast<uint8_t>(manualLawOnRival);
+        st.lawTurns[1] = 2;
+    }
+
+    auto isDecoyMarked = [&](fog::SealShape sh, int r, int c) -> bool {
+        const bool horiz = (sh == fog::SealShape::SEAL_H || sh == fog::SealShape::DECOY_H);
+        for (const auto& d : decoys) {
+            if (d.r == r && d.c == c && d.horiz == horiz) return true;
+        }
+        return false;
+    };
 
     int twoTileCount[2] = {0, 0};
     for (const auto& ds : obs.seals) {
         if (st.sealCount >= fog::MAX_SEALS_LIST) break;
         fog::SealEntry se{};
-        se.shape = static_cast<uint8_t>(ds.shape);
+        fog::SealShape sh = ds.shape;
+        if ((sh == fog::SealShape::SEAL_H || sh == fog::SealShape::SEAL_V) && isDecoyMarked(sh, ds.r, ds.c)) {
+            sh = (sh == fog::SealShape::SEAL_H) ? fog::SealShape::DECOY_H : fog::SealShape::DECOY_V;
+        }
+        se.shape = static_cast<uint8_t>(sh);
         se.r = static_cast<uint8_t>(ds.r);
         se.c = static_cast<uint8_t>(ds.c);
         se.setActive(true);
@@ -130,7 +274,7 @@ inline fog::GameState buildStateFromObservation(const BoardObservation& obs,
         st.sealList[st.sealCount++] = se;
         if (se.isTwoTile()) {
             twoTileCount[ds.owner & 1] += 1;
-        } else {
+        } else if (!se.isDecoy()) {
             if (st.pathway[ds.owner & 1] == static_cast<uint8_t>(fog::Pathway::GIANT)) {
                 st.powerUsed[ds.owner & 1] = 1;
             }
@@ -189,20 +333,14 @@ inline int runHomographyTest() {
         maxErr = std::max(maxErr, err);
     }
     std::cout << "{\"type\":\"homography_test\",\"maxErrorPx\":" << maxErr << "}\n";
-    if (maxErr > 1e-4) {
-        std::cerr << "[FAIL] Homography round-trip error too large: " << maxErr << "\n";
-        return 1;
-    }
+    if (maxErr > 1e-4) return 1;
     std::cerr << "[PASS] Homography round-trip error < 1e-4 px (" << maxErr << ")\n";
     return 0;
 }
 
 inline int runImageTest(const std::string& imgPath, const std::string& cornersStr) {
     GdiplusGuard gdip;
-    if (!gdip.ok) {
-        std::cerr << "Failed to initialize GDI+\n";
-        return 1;
-    }
+    if (!gdip.ok) return 1;
     Pt2 corners[4]{};
     {
         std::stringstream ss(cornersStr);
@@ -215,20 +353,14 @@ inline int runImageTest(const std::string& imgPath, const std::string& cornersSt
         }
     }
     Homography H;
-    if (!H.fit(corners)) {
-        std::cerr << "Invalid corners\n";
-        return 1;
-    }
+    if (!H.fit(corners)) return 1;
     PixelBuffer buf;
-    if (!loadImageFile(utf8ToWide(imgPath), buf)) {
-        std::cerr << "Failed to load image: " << imgPath << "\n";
-        return 1;
-    }
+    if (!loadImageFile(utf8ToWide(imgPath), buf)) return 1;
 
     fog::GameState initSt;
     fog::rebuildEdges(initSt);
     BoardObservation obs = analyzeBoard(buf, H, 10, 5, 0, 5);
-    fog::GameState st = buildStateFromObservation(obs, initSt, fog::Pathway::DOOR, fog::Pathway::DOOR);
+    fog::GameState st = buildStateFromObservation(obs, initSt, fog::Pathway::DOOR, fog::Pathway::DOOR, {});
     st.sideToMove = 0;
     fog::rebuildEdges(st);
 
@@ -266,7 +398,7 @@ inline int runImageTest(const std::string& imgPath, const std::string& cornersSt
     return (obs.valid && d0 < 255 && d1 < 255 && !res.lines.empty()) ? 0 : 1;
 }
 
-// ---------- Dual-Window Interactive Overlay + Control Panel ----------
+// ---------- Dual-Window Interactive Overlay + Polished Control Panel ----------
 struct UiButton {
     Gdiplus::RectF rect;
     std::wstring text;
@@ -274,13 +406,14 @@ struct UiButton {
     bool active = false;
     bool primary = false;
     bool danger = false;
+    bool isCloseBtn = false;
 };
 
 struct OverlayApp {
     HWND overlayHwnd = nullptr;
     HWND panelHwnd = nullptr;
-    static constexpr int PANEL_W = 380;
-    static constexpr int PANEL_H = 700;
+    static constexpr int PANEL_W = 396;
+    static constexpr int PANEL_H = 744;
     int screenW = 1920;
     int screenH = 1080;
     std::string calibPath;
@@ -292,12 +425,29 @@ struct OverlayApp {
     Pt2 calibCorners[4]{};
     int cursorX = 0, cursorY = 0;
 
+    // Window-locked tracking
+    HWND targetHwnd = nullptr;
+    std::string targetTitle;
+    Pt2 relCorners[4]{};
+    bool hasRel = false;
+    RECT lastTargetRect{};
+    bool targetMinimized = false;
+
+    // Corner nudging (Adjust mode)
+    bool adjustingCorners = false;
+    int dragCornerIdx = -1;
+
+    // Options & overrides
     bool paused = false;
     bool showDebugGrid = false;
-    int povMode = 0; // 0 = Auto, 1 = Force Your POV (P0), 2 = Force Enemy POV (P1)
+    bool showSecondArrow = true;
+    int povMode = 0; // 0 = Auto, 1 = Your POV, 2 = Enemy POV
     int thinkMs = 3500;
     int p0PathIdx = 0;
     int p1PathIdx = 0;
+    bool manualPowerUsed[2] = {false, false};
+    int manualLawOnRival = 0; // 0=NONE, 1=NO_SEALS, 2=NO_STEPS, 3=NO_POWERS
+    std::vector<DecoyKey> decoySeals;
 
     fog::GameState curState{};
     BoardObservation lastObs{};
@@ -311,15 +461,19 @@ struct OverlayApp {
     fog::SearchInfo latestInfo{};
     int infoSideToMove = 0;
     bool hasInfo = false;
+    bool searchComplete = false;
+    bool searchPondering = false;
+    std::chrono::steady_clock::time_point searchStartTp{};
     uint64_t activeReqId = 0;
 
     std::vector<UiButton> buttons;
     int hoverBtnId = BTN_NONE;
+    Gdiplus::RectF miniBoardRect{}; // stored during renderPanel for right-click Seal decoy detection
 
     void init() {
         calibPath = getExeDir() + "\\calibration.json";
         std::string p0Str = "DOOR", p1Str = "DOOR";
-        if (loadCalibration(calibPath, calibCorners, p0Str, p1Str)) {
+        if (loadCalibration(calibPath, calibCorners, p0Str, p1Str, &targetTitle, relCorners, &hasRel)) {
             calibrated = H.fit(calibCorners);
             auto findIdx = [](const std::string& s) -> int {
                 fog::Pathway pw = fog::parsePathway(s);
@@ -330,13 +484,83 @@ struct OverlayApp {
             };
             p0PathIdx = findIdx(p0Str);
             p1PathIdx = findIdx(p1Str);
+            if (hasRel && !targetTitle.empty()) {
+                FindWindowByTitleCtx ctx{targetTitle, overlayHwnd, panelHwnd, nullptr};
+                EnumWindows(enumWindowByTitle, reinterpret_cast<LPARAM>(&ctx));
+                if (ctx.found) {
+                    targetHwnd = ctx.found;
+                    syncCornersFromTargetWindow(true);
+                }
+            }
         }
         resetMatch();
+    }
+
+    void saveCurrentCalib() {
+        saveCalibration(calibPath, calibCorners,
+                        fog::pathwayName(DUEL_PATHWAYS[p0PathIdx]),
+                        fog::pathwayName(DUEL_PATHWAYS[p1PathIdx]),
+                        targetTitle, relCorners, hasRel);
+    }
+
+    void computeRelativeFromTarget() {
+        if (!targetHwnd || !IsWindow(targetHwnd)) {
+            hasRel = false;
+            return;
+        }
+        RECT rc{};
+        if (!GetWindowRect(targetHwnd, &rc)) {
+            hasRel = false;
+            return;
+        }
+        const double w = std::max(1L, rc.right - rc.left);
+        const double h = std::max(1L, rc.bottom - rc.top);
+        for (int i = 0; i < 4; ++i) {
+            relCorners[i] = {(calibCorners[i].x - rc.left) / w, (calibCorners[i].y - rc.top) / h};
+        }
+        lastTargetRect = rc;
+        hasRel = true;
+    }
+
+    void syncCornersFromTargetWindow(bool force = false) {
+        if (!calibrated || !hasRel || calibrating || adjustingCorners) return;
+        if (!targetHwnd || !IsWindow(targetHwnd)) {
+            if (!targetTitle.empty()) {
+                FindWindowByTitleCtx ctx{targetTitle, overlayHwnd, panelHwnd, nullptr};
+                EnumWindows(enumWindowByTitle, reinterpret_cast<LPARAM>(&ctx));
+                targetHwnd = ctx.found;
+            }
+            if (!targetHwnd || !IsWindow(targetHwnd)) return;
+        }
+
+        const bool minNow = (IsIconic(targetHwnd) != FALSE);
+        if (minNow != targetMinimized) {
+            targetMinimized = minNow;
+            renderOverlay();
+        }
+        if (targetMinimized) return;
+
+        RECT rc{};
+        if (!GetWindowRect(targetHwnd, &rc)) return;
+        if (!force && std::memcmp(&rc, &lastTargetRect, sizeof(RECT)) == 0) return;
+
+        lastTargetRect = rc;
+        const double w = std::max(1L, rc.right - rc.left);
+        const double h = std::max(1L, rc.bottom - rc.top);
+        for (int i = 0; i < 4; ++i) {
+            calibCorners[i] = {rc.left + relCorners[i].x * w, rc.top + relCorners[i].y * h};
+        }
+        H.fit(calibCorners);
+        renderOverlay();
     }
 
     void resetMatch() {
         engine.stop();
         engine.clearTT();
+        manualPowerUsed[0] = false;
+        manualPowerUsed[1] = false;
+        manualLawOnRival = 0;
+        decoySeals.clear();
         curState = fog::GameState{};
         curState.pathway[0] = static_cast<uint8_t>(DUEL_PATHWAYS[p0PathIdx]);
         curState.pathway[1] = static_cast<uint8_t>(DUEL_PATHWAYS[p1PathIdx]);
@@ -347,6 +571,8 @@ struct OverlayApp {
             std::lock_guard<std::mutex> lk(infoMtx);
             latestInfo = fog::SearchInfo{};
             hasInfo = false;
+            searchComplete = false;
+            searchPondering = false;
         }
         if (calibrated && !paused) triggerSearch();
         refreshWindows();
@@ -360,17 +586,15 @@ struct OverlayApp {
     void setOverlayClickThrough(bool clickThrough) {
         if (!overlayHwnd) return;
         LONG_PTR ex = GetWindowLongPtrW(overlayHwnd, GWL_EXSTYLE);
-        if (clickThrough) {
-            ex |= WS_EX_TRANSPARENT;
-        } else {
-            ex &= ~WS_EX_TRANSPARENT;
-        }
+        if (clickThrough) ex |= WS_EX_TRANSPARENT;
+        else ex &= ~WS_EX_TRANSPARENT;
         SetWindowLongPtrW(overlayHwnd, GWL_EXSTYLE, ex);
         SetWindowPos(overlayHwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 
     void startCalibration() {
         engine.stop();
+        adjustingCorners = false;
         calibrating = true;
         calibStep = 0;
         POINT pt{};
@@ -383,15 +607,46 @@ struct OverlayApp {
     }
 
     void cancelCalibration() {
-        if (!calibrating) return;
+        if (!calibrating && !adjustingCorners) return;
         calibrating = false;
+        adjustingCorners = false;
+        dragCornerIdx = -1;
         setOverlayClickThrough(true);
         if (calibrated && !paused) triggerSearch();
         refreshWindows();
     }
 
+    void toggleAdjustMode() {
+        if (!calibrated || calibrating) return;
+        adjustingCorners = !adjustingCorners;
+        dragCornerIdx = -1;
+        setOverlayClickThrough(!adjustingCorners);
+        if (adjustingCorners) {
+            SetForegroundWindow(overlayHwnd);
+        } else {
+            computeRelativeFromTarget();
+            saveCurrentCalib();
+            lastCommittedSig.clear();
+            onScanTick();
+            triggerSearch();
+        }
+        refreshWindows();
+    }
+
     void finishCalibrationClick(int x, int y) {
         if (!calibrating) return;
+        if (calibStep == 0) {
+            FindWindowUnderPtCtx ctx{{x, y}, overlayHwnd, panelHwnd, nullptr};
+            EnumWindows(enumTopWindowForPt, reinterpret_cast<LPARAM>(&ctx));
+            targetHwnd = ctx.found;
+            if (targetHwnd) {
+                wchar_t buf[256]{};
+                GetWindowTextW(targetHwnd, buf, 256);
+                targetTitle = wideToUtf8(buf);
+            } else {
+                targetTitle.clear();
+            }
+        }
         calibCorners[calibStep] = {static_cast<double>(x), static_cast<double>(y)};
         calibStep += 1;
         if (calibStep >= 4) {
@@ -399,9 +654,8 @@ struct OverlayApp {
             calibrated = H.fit(calibCorners);
             setOverlayClickThrough(true);
             if (calibrated) {
-                saveCalibration(calibPath, calibCorners,
-                                fog::pathwayName(DUEL_PATHWAYS[p0PathIdx]),
-                                fog::pathwayName(DUEL_PATHWAYS[p1PathIdx]));
+                computeRelativeFromTarget();
+                saveCurrentCalib();
                 lastCommittedSig.clear();
                 stableCount = 0;
                 onScanTick();
@@ -412,7 +666,7 @@ struct OverlayApp {
     }
 
     void triggerSearch() {
-        if (!calibrated || paused || calibrating) return;
+        if (!calibrated || paused || calibrating || adjustingCorners) return;
         if (fog::winnerOf(curState) != -1) {
             engine.stop();
             return;
@@ -431,23 +685,45 @@ struct OverlayApp {
 
         const int stm = st.sideToMove;
         const uint64_t reqId = ++activeReqId;
+        {
+            std::lock_guard<std::mutex> lk(infoMtx);
+            searchComplete = false;
+            searchPondering = isPonder;
+            searchStartTp = std::chrono::steady_clock::now();
+        }
 
         engine.startSearch(st, thinkMs, 3, 8, isPonder,
-            [this, reqId, stm](const fog::SearchInfo& info, bool) {
+            [this, reqId, stm, isPonder](const fog::SearchInfo& info, bool isFinal) {
                 {
                     std::lock_guard<std::mutex> lk(infoMtx);
                     if (reqId != activeReqId) return;
                     latestInfo = info;
                     infoSideToMove = stm;
                     hasInfo = true;
+                    searchPondering = isPonder;
+                    if (isFinal) searchComplete = true;
                 }
                 if (panelHwnd) PostMessageW(panelHwnd, WM_SEARCH_UPDATE, 0, 0);
             },
             true);
     }
 
+    void applyOverridesAndReevaluate() {
+        curState = buildStateFromObservation(
+            stableObs.valid ? stableObs : lastObs,
+            curState,
+            DUEL_PATHWAYS[p0PathIdx],
+            DUEL_PATHWAYS[p1PathIdx],
+            decoySeals,
+            manualLawOnRival,
+            manualPowerUsed[0],
+            manualPowerUsed[1]);
+        triggerSearch();
+        refreshWindows();
+    }
+
     void onScanTick() {
-        if (!calibrated || calibrating || paused) return;
+        if (!calibrated || calibrating || adjustingCorners || paused || targetMinimized) return;
 
         int minX, minY, maxX, maxY;
         H.boundingBox(minX, minY, maxX, maxY, 12);
@@ -475,7 +751,8 @@ struct OverlayApp {
 
         if (stableCount >= 2 && sig != lastCommittedSig) {
             fog::GameState nextSt = buildStateFromObservation(
-                obs, curState, DUEL_PATHWAYS[p0PathIdx], DUEL_PATHWAYS[p1PathIdx]);
+                obs, curState, DUEL_PATHWAYS[p0PathIdx], DUEL_PATHWAYS[p1PathIdx],
+                decoySeals, manualLawOnRival, manualPowerUsed[0], manualPowerUsed[1]);
             if (fog::bfsDist(nextSt, 0) < 255 && fog::bfsDist(nextSt, 1) < 255) {
                 curState = nextSt;
                 stableObs = obs;
@@ -483,9 +760,9 @@ struct OverlayApp {
                 triggerSearch();
                 refreshWindows();
             }
-        } else if (showDebugGrid) {
-            stableObs = obs;
-            refreshWindows();
+        } else {
+            // Repaint smoothly while search progress bar advances
+            if (!searchComplete && panelHwnd) InvalidateRect(panelHwnd, nullptr, FALSE);
         }
     }
 
@@ -497,6 +774,13 @@ struct OverlayApp {
                 break;
             case BTN_CALIBRATE:
                 startCalibration();
+                break;
+            case BTN_ADJUST:
+                toggleAdjustMode();
+                break;
+            case BTN_GRID:
+                showDebugGrid = !showDebugGrid;
+                refreshWindows();
                 break;
             case BTN_POV_AUTO:
                 povMode = 0;
@@ -516,18 +800,33 @@ struct OverlayApp {
             case BTN_PATH_P0:
                 p0PathIdx = (p0PathIdx + 1) % DUEL_PATHWAYS.size();
                 curState.pathway[0] = static_cast<uint8_t>(DUEL_PATHWAYS[p0PathIdx]);
-                if (calibrated) saveCalibration(calibPath, calibCorners,
-                    fog::pathwayName(DUEL_PATHWAYS[p0PathIdx]),
-                    fog::pathwayName(DUEL_PATHWAYS[p1PathIdx]));
+                if (calibrated) saveCurrentCalib();
                 triggerSearch();
                 refreshWindows();
                 break;
             case BTN_PATH_P1:
                 p1PathIdx = (p1PathIdx + 1) % DUEL_PATHWAYS.size();
                 curState.pathway[1] = static_cast<uint8_t>(DUEL_PATHWAYS[p1PathIdx]);
-                if (calibrated) saveCalibration(calibPath, calibCorners,
-                    fog::pathwayName(DUEL_PATHWAYS[p0PathIdx]),
-                    fog::pathwayName(DUEL_PATHWAYS[p1PathIdx]));
+                if (calibrated) saveCurrentCalib();
+                triggerSearch();
+                refreshWindows();
+                break;
+            case BTN_PWR_USED_0:
+                manualPowerUsed[0] = !manualPowerUsed[0];
+                curState.powerUsed[0] = manualPowerUsed[0] ? 1 : 0;
+                triggerSearch();
+                refreshWindows();
+                break;
+            case BTN_PWR_USED_1:
+                manualPowerUsed[1] = !manualPowerUsed[1];
+                curState.powerUsed[1] = manualPowerUsed[1] ? 1 : 0;
+                triggerSearch();
+                refreshWindows();
+                break;
+            case BTN_LAW_CYCLE:
+                manualLawOnRival = (manualLawOnRival + 1) % 3; // 0=NONE, 1=NO_SEALS, 2=NO_STEPS
+                curState.lawType[1] = static_cast<uint8_t>(manualLawOnRival);
+                curState.lawTurns[1] = manualLawOnRival > 0 ? 2 : 0;
                 triggerSearch();
                 refreshWindows();
                 break;
@@ -546,12 +845,12 @@ struct OverlayApp {
                 triggerSearch();
                 refreshWindows();
                 break;
+            case BTN_TOGGLE_2ND:
+                showSecondArrow = !showSecondArrow;
+                refreshWindows();
+                break;
             case BTN_ANALYZE:
                 triggerSearch();
-                break;
-            case BTN_GRID:
-                showDebugGrid = !showDebugGrid;
-                refreshWindows();
                 break;
             case BTN_PAUSE:
                 paused = !paused;
@@ -576,7 +875,7 @@ struct OverlayApp {
         pen.SetCustomEndCap(&cap);
         g.DrawLine(&pen, float(p1.x), float(p1.y), float(p2.x), float(p2.y));
 
-        Gdiplus::Pen ringPen(col, 3.0f);
+        Gdiplus::Pen ringPen(col, 2.8f);
         g.DrawEllipse(&ringPen, float(p2.x - 14), float(p2.y - 14), 28.0f, 28.0f);
     }
 
@@ -591,9 +890,31 @@ struct OverlayApp {
         Gdiplus::PointF pts[4];
         for (int i = 0; i < 4; ++i) pts[i] = Gdiplus::PointF(float(ptsD[i].x), float(ptsD[i].y));
         Gdiplus::SolidBrush br(fillCol);
-        Gdiplus::Pen pen(strokeCol, 2.8f);
+        Gdiplus::Pen pen(strokeCol, 2.6f);
         g.FillPolygon(&br, pts, 4);
         g.DrawPolygon(&pen, pts, 4);
+    }
+
+    void drawMoveOnBoardOverlay(Gdiplus::Graphics& g, fog::Move mv, int stm,
+                                Gdiplus::Color col, Gdiplus::Color fillCol, float width) {
+        const fog::MoveKind mk = fog::moveKind(mv);
+        const int a = fog::moveA(mv);
+        const int b = fog::moveB(mv);
+        if (mk == fog::MoveKind::STEP || mk == fog::MoveKind::PWR_DOOR || mk == fog::MoveKind::PWR_TYRANT) {
+            drawArrowOnBoard(g, curState.pC[stm] + 0.5, curState.pR[stm] + 0.5,
+                             b + 0.5, a + 0.5, col, width);
+        } else if (mk == fog::MoveKind::SEAL_H || mk == fog::MoveKind::PWR_SPECTATOR_H) {
+            drawWarpedRect(g, b + 0.05, a + 0.90, b + 1.95, a + 1.10, fillCol, col);
+        } else if (mk == fog::MoveKind::SEAL_V || mk == fog::MoveKind::PWR_SPECTATOR_V) {
+            drawWarpedRect(g, b + 0.90, a + 0.05, b + 1.10, a + 1.95, fillCol, col);
+        } else if (mk == fog::MoveKind::PWR_GIANT_H) {
+            drawWarpedRect(g, b + 0.05, a + 0.90, b + 3.95, a + 1.10, fillCol, col);
+        } else if (mk == fog::MoveKind::PWR_GIANT_V) {
+            drawWarpedRect(g, b + 0.90, a + 0.05, b + 1.10, a + 3.95, fillCol, col);
+        } else if (mk == fog::MoveKind::PWR_MOTHER) {
+            if (b > 0) drawWarpedRect(g, 0.05, a + 0.92, b - 0.05, a + 1.08, fillCol, col);
+            if (b < 10) drawWarpedRect(g, b + 1.05, a + 0.92, 10.95, a + 1.08, fillCol, col);
+        }
     }
 
     void renderOverlay() {
@@ -616,39 +937,36 @@ struct OverlayApp {
         {
             Gdiplus::Graphics g(hMem);
             g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
             g.Clear(Gdiplus::Color(0, 0, 0, 0));
 
             if (calibrating) {
-                Gdiplus::SolidBrush dim(Gdiplus::Color(95, 8, 8, 16));
+                Gdiplus::SolidBrush dim(Gdiplus::Color(92, 8, 8, 16));
                 g.FillRectangle(&dim, 0, 0, screenW, screenH);
 
-                // Crosshair at cursor
-                Gdiplus::Pen crossPen(Gdiplus::Color(220, 34, 211, 238), 1.5f);
+                Gdiplus::Pen crossPen(Gdiplus::Color(230, 34, 211, 238), 1.5f);
                 g.DrawLine(&crossPen, cursorX - 24, cursorY, cursorX + 24, cursorY);
                 g.DrawLine(&crossPen, cursorX, cursorY - 24, cursorX, cursorY + 24);
                 g.DrawEllipse(&crossPen, float(cursorX - 6), float(cursorY - 6), 12.0f, 12.0f);
 
                 static const wchar_t* PROMPTS[4] = {
-                    L"STEP 1/4: Click TOP-LEFT outer corner of the GOLD row tiles",
-                    L"STEP 2/4: Click TOP-RIGHT outer corner of the GOLD row tiles",
-                    L"STEP 3/4: Click BOTTOM-RIGHT outer corner of the CRIMSON row tiles",
-                    L"STEP 4/4: Click BOTTOM-LEFT outer corner of the CRIMSON row tiles"
+                    L"STEP 1/4: Click TOP-LEFT outer corner of GOLD row tiles",
+                    L"STEP 2/4: Click TOP-RIGHT outer corner of GOLD row tiles",
+                    L"STEP 3/4: Click BOTTOM-RIGHT outer corner of CRIMSON row tiles",
+                    L"STEP 4/4: Click BOTTOM-LEFT outer corner of CRIMSON row tiles"
                 };
 
                 const float bx = std::max(20.0f, (screenW - 680.0f) * 0.5f);
-                Gdiplus::SolidBrush boxBr(Gdiplus::Color(235, 16, 16, 28));
-                Gdiplus::Pen boxPen(Gdiplus::Color(255, 234, 179, 8), 2.5f);
-                g.FillRectangle(&boxBr, bx, 20.0f, 680.0f, 66.0f);
-                g.DrawRectangle(&boxPen, bx, 20.0f, 680.0f, 66.0f);
+                fillRoundRect(g, Gdiplus::RectF(bx, 20.0f, 680.0f, 66.0f), 10.0f, Gdiplus::Color(240, 16, 16, 28));
+                drawRoundRect(g, Gdiplus::RectF(bx, 20.0f, 680.0f, 66.0f), 10.0f, Gdiplus::Color(255, 234, 179, 8), 2.2f);
 
                 Gdiplus::Font font(L"Segoe UI", 16, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
                 Gdiplus::Font sub(L"Segoe UI", 12, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
                 Gdiplus::SolidBrush txtBr(Gdiplus::Color(255, 254, 240, 138));
-                Gdiplus::SolidBrush subBr(Gdiplus::Color(255, 180, 185, 205));
-                g.DrawString(PROMPTS[calibStep], -1, &font, Gdiplus::PointF(bx + 18.0f, 29.0f), &txtBr);
-                g.DrawString(L"Click right on the outer edge of the corner tile (inside the dark rim) · Right-Click or Esc to cancel",
-                             -1, &sub, Gdiplus::PointF(bx + 18.0f, 56.0f), &subBr);
+                Gdiplus::SolidBrush subBr(Gdiplus::Color(255, 190, 195, 215));
+                drawTextClipped(g, PROMPTS[calibStep], font, Gdiplus::RectF(bx + 18, 26, 644, 24), txtBr);
+                drawTextClipped(g, L"Click outer edge of corner tile (inside dark rim) - Right-Click or Esc to cancel",
+                                sub, Gdiplus::RectF(bx + 18, 52, 644, 20), subBr);
 
                 Gdiplus::Pen linePen(Gdiplus::Color(220, 16, 185, 129), 2.0f);
                 for (int i = 0; i < calibStep; ++i) {
@@ -663,11 +981,37 @@ struct OverlayApp {
                     g.DrawLine(&linePen, float(calibCorners[calibStep - 1].x), float(calibCorners[calibStep - 1].y),
                                float(cursorX), float(cursorY));
                 }
-            } else if (calibrated && !paused) {
-                // Subtle corner markers so user sees board lock
+            } else if (calibrated && adjustingCorners) {
+                // Interactive corner-nudging handles + live grid
+                Gdiplus::Pen gridPen(Gdiplus::Color(150, 34, 211, 238), 1.2f);
+                for (int i = 0; i <= 11; ++i) {
+                    Pt2 a = H.boardToScreen(0, i), b = H.boardToScreen(11, i);
+                    g.DrawLine(&gridPen, float(a.x), float(a.y), float(b.x), float(b.y));
+                    Pt2 c = H.boardToScreen(i, 0), d = H.boardToScreen(i, 11);
+                    g.DrawLine(&gridPen, float(c.x), float(c.y), float(d.x), float(d.y));
+                }
+                const float bx = std::max(20.0f, (screenW - 560.0f) * 0.5f);
+                fillRoundRect(g, Gdiplus::RectF(bx, 20.0f, 560.0f, 52.0f), 10.0f, Gdiplus::Color(240, 16, 16, 28));
+                drawRoundRect(g, Gdiplus::RectF(bx, 20.0f, 560.0f, 52.0f), 10.0f, Gdiplus::Color(255, 34, 211, 238), 2.0f);
+                Gdiplus::Font font(L"Segoe UI", 14, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush txtBr(Gdiplus::Color(255, 165, 243, 252));
+                drawTextClipped(g, L"ADJUST CORNERS: Drag handles 1-4 to align grid - Right-Click or Esc when done",
+                                font, Gdiplus::RectF(bx + 14, 28, 532, 36), txtBr, Gdiplus::StringAlignmentCenter);
+
+                Gdiplus::Font hFont(L"Segoe UI", 11, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush numBr(Gdiplus::Color(255, 12, 14, 22));
+                for (int i = 0; i < 4; ++i) {
+                    Gdiplus::SolidBrush hBr(i == dragCornerIdx ? Gdiplus::Color(255, 250, 204, 21) : Gdiplus::Color(255, 34, 211, 238));
+                    Gdiplus::Pen hPen(Gdiplus::Color(255, 255, 255, 255), 2.0f);
+                    Gdiplus::RectF hr(float(calibCorners[i].x - 11), float(calibCorners[i].y - 11), 22.0f, 22.0f);
+                    g.FillEllipse(&hBr, hr);
+                    g.DrawEllipse(&hPen, hr);
+                    drawTextClipped(g, std::to_wstring(i + 1), hFont, hr, numBr, Gdiplus::StringAlignmentCenter);
+                }
+            } else if (calibrated && !paused && !targetMinimized) {
                 Gdiplus::SolidBrush cBr(Gdiplus::Color(180, 34, 211, 238));
                 for (int i = 0; i < 4; ++i) {
-                    g.FillEllipse(&cBr, float(calibCorners[i].x - 3), float(calibCorners[i].y - 3), 6.0f, 6.0f);
+                    g.FillEllipse(&cBr, float(calibCorners[i].x - 2.5f), float(calibCorners[i].y - 2.5f), 5.0f, 5.0f);
                 }
 
                 if (showDebugGrid) {
@@ -697,35 +1041,19 @@ struct OverlayApp {
                 }
 
                 if (okInfo && !infoCopy.lines.empty()) {
-                    const auto& top = infoCopy.lines[0];
-                    const fog::MoveKind mk = fog::moveKind(top.move);
-                    const int a = fog::moveA(top.move);
-                    const int b = fog::moveB(top.move);
-                    const Gdiplus::Color col = (stmCopy == 0)
+                    if (showSecondArrow && infoCopy.lines.size() >= 2) {
+                        drawMoveOnBoardOverlay(
+                            g, infoCopy.lines[1].move, stmCopy,
+                            Gdiplus::Color(165, 168, 85, 247),
+                            Gdiplus::Color(70, 168, 85, 247), 3.2f);
+                    }
+                    const Gdiplus::Color col1 = (stmCopy == 0)
                         ? Gdiplus::Color(240, 34, 211, 238)
                         : Gdiplus::Color(240, 251, 113, 133);
-
-                    if (mk == fog::MoveKind::STEP || mk == fog::MoveKind::PWR_DOOR || mk == fog::MoveKind::PWR_TYRANT) {
-                        drawArrowOnBoard(g, curState.pC[stmCopy] + 0.5, curState.pR[stmCopy] + 0.5,
-                                         b + 0.5, a + 0.5, col, 5.0f);
-                    } else if (mk == fog::MoveKind::SEAL_H || mk == fog::MoveKind::PWR_SPECTATOR_H) {
-                        drawWarpedRect(g, b + 0.05, a + 0.90, b + 1.95, a + 1.10,
-                                       Gdiplus::Color(115, 34, 211, 238), col);
-                    } else if (mk == fog::MoveKind::SEAL_V || mk == fog::MoveKind::PWR_SPECTATOR_V) {
-                        drawWarpedRect(g, b + 0.90, a + 0.05, b + 1.10, a + 1.95,
-                                       Gdiplus::Color(115, 34, 211, 238), col);
-                    } else if (mk == fog::MoveKind::PWR_GIANT_H) {
-                        drawWarpedRect(g, b + 0.05, a + 0.90, b + 3.95, a + 1.10,
-                                       Gdiplus::Color(115, 245, 158, 11), Gdiplus::Color(255, 250, 204, 21));
-                    } else if (mk == fog::MoveKind::PWR_GIANT_V) {
-                        drawWarpedRect(g, b + 0.90, a + 0.05, b + 1.10, a + 3.95,
-                                       Gdiplus::Color(115, 245, 158, 11), Gdiplus::Color(255, 250, 204, 21));
-                    } else if (mk == fog::MoveKind::PWR_MOTHER) {
-                        if (b > 0) drawWarpedRect(g, 0.05, a + 0.92, b - 0.05, a + 1.08,
-                                                  Gdiplus::Color(125, 16, 185, 129), Gdiplus::Color(255, 16, 185, 129));
-                        if (b < 10) drawWarpedRect(g, b + 1.05, a + 0.92, 10.95, a + 1.08,
-                                                   Gdiplus::Color(125, 16, 185, 129), Gdiplus::Color(255, 16, 185, 129));
-                    }
+                    const Gdiplus::Color fill1 = (stmCopy == 0)
+                        ? Gdiplus::Color(115, 34, 211, 238)
+                        : Gdiplus::Color(115, 225, 29, 72);
+                    drawMoveOnBoardOverlay(g, infoCopy.lines[0].move, stmCopy, col1, fill1, 5.0f);
                 }
             }
         }
@@ -742,321 +1070,474 @@ struct OverlayApp {
         ReleaseDC(nullptr, hScreen);
     }
 
-    // ---------- Clickable Control Panel Rendering ----------
+    // ---------- Polished Control Panel Rendering ----------
+    void renderPanelToGraphics(Gdiplus::Graphics& g) {
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+        buttons.clear();
+        auto addBtn = [&](float x, float y, float w, float h, const std::wstring& txt,
+                          int id, bool active = false, bool primary = false, bool danger = false, bool isClose = false) {
+            UiButton b{Gdiplus::RectF(x, y, w, h), txt, id, active, primary, danger, isClose};
+            buttons.push_back(b);
+
+            const bool hov = (hoverBtnId == id);
+            Gdiplus::Color bg(255, 28, 30, 44);
+            Gdiplus::Color border(255, 54, 58, 82);
+            Gdiplus::Color fg(255, 230, 234, 244);
+
+            if (primary) {
+                bg = hov ? Gdiplus::Color(255, 250, 204, 21) : Gdiplus::Color(255, 234, 179, 8);
+                border = Gdiplus::Color(255, 253, 224, 71);
+                fg = Gdiplus::Color(255, 16, 16, 24);
+            } else if (active) {
+                bg = hov ? Gdiplus::Color(255, 28, 82, 102) : Gdiplus::Color(255, 22, 66, 84);
+                border = Gdiplus::Color(255, 34, 211, 238);
+                fg = Gdiplus::Color(255, 165, 243, 252);
+            } else if (danger) {
+                bg = hov ? Gdiplus::Color(255, 159, 18, 57) : Gdiplus::Color(255, 110, 22, 46);
+                border = Gdiplus::Color(255, 225, 29, 72);
+                fg = Gdiplus::Color(255, 254, 205, 211);
+            } else if (hov) {
+                bg = Gdiplus::Color(255, 42, 45, 68);
+                border = Gdiplus::Color(255, 96, 102, 142);
+            }
+
+            fillRoundRect(g, b.rect, 6.0f, bg);
+            drawRoundRect(g, b.rect, 6.0f, border, 1.2f);
+
+            if (isClose) {
+                Gdiplus::Pen xPen(fg, 1.8f);
+                const float cx = x + w * 0.5f, cy = y + h * 0.5f;
+                g.DrawLine(&xPen, cx - 4.5f, cy - 4.5f, cx + 4.5f, cy + 4.5f);
+                g.DrawLine(&xPen, cx + 4.5f, cy - 4.5f, cx - 4.5f, cy + 4.5f);
+            } else {
+                Gdiplus::Font f(L"Segoe UI", 11.5f, (primary || active) ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                Gdiplus::SolidBrush tBr(fg);
+                drawTextClipped(g, txt, f, Gdiplus::RectF(x + 4, y, w - 8, h), tBr, Gdiplus::StringAlignmentCenter);
+            }
+        };
+
+        // Main panel surface
+        Gdiplus::SolidBrush bgBr(Gdiplus::Color(255, 14, 15, 24));
+        g.FillRectangle(&bgBr, 0, 0, PANEL_W, PANEL_H);
+        Gdiplus::Pen framePen(Gdiplus::Color(255, 52, 56, 80), 1.5f);
+        g.DrawRectangle(&framePen, 0.5f, 0.5f, PANEL_W - 1.0f, PANEL_H - 1.0f);
+
+        // Header bar (0..38)
+        Gdiplus::SolidBrush hdrBr(Gdiplus::Color(255, 22, 24, 38));
+        g.FillRectangle(&hdrBr, 1, 1, PANEL_W - 2, 38);
+        Gdiplus::Pen hdrLine(Gdiplus::Color(255, 44, 48, 70), 1.0f);
+        g.DrawLine(&hdrLine, 1.0f, 39.0f, PANEL_W - 1.0f, 39.0f);
+
+        Gdiplus::Font fHdr(L"Segoe UI", 13.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::Font fSmall(L"Segoe UI", 10.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font fBoldSmall(L"Segoe UI", 10.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+
+        Gdiplus::SolidBrush cGold(Gdiplus::Color(255, 250, 204, 21));
+        Gdiplus::SolidBrush cWhite(Gdiplus::Color(255, 236, 239, 248));
+        Gdiplus::SolidBrush cMuted(Gdiplus::Color(255, 148, 154, 180));
+        Gdiplus::SolidBrush cCyan(Gdiplus::Color(255, 103, 232, 249));
+        Gdiplus::SolidBrush cCrim(Gdiplus::Color(255, 251, 113, 133));
+        Gdiplus::SolidBrush cGreen(Gdiplus::Color(255, 110, 231, 183));
+
+        drawTextClipped(g, L"FOG LABYRINTH ENGINE", fHdr, Gdiplus::RectF(14, 6, 190, 26), cGold);
+        fillRoundRect(g, Gdiplus::RectF(206, 10, 44, 18), 4.0f, Gdiplus::Color(255, 34, 36, 54));
+        drawTextClipped(g, L"DRAG", fSmall, Gdiplus::RectF(206, 10, 44, 18), cMuted, Gdiplus::StringAlignmentCenter);
+
+        // Lock status badge in header
+        if (calibrated) {
+            Gdiplus::SolidBrush dotBr(targetMinimized ? Gdiplus::Color(255, 250, 204, 21) : Gdiplus::Color(255, 16, 185, 129));
+            g.FillEllipse(&dotBr, 262.0f, 15.0f, 8.0f, 8.0f);
+            std::wstring lockTxt = hasRel ? L"LOCKED" : L"FIXED";
+            drawTextClipped(g, lockTxt, fBoldSmall, Gdiplus::RectF(274, 10, 74, 18), cGreen);
+        }
+        addBtn(PANEL_W - 36, 7, 26, 24, L"", BTN_CLOSE, false, false, true, true);
+
+        // Row 1: Calibration + Adjust + Grid (48..76)
+        addBtn(14, 48, 198, 28, calibrated ? L"Recalibrate Board (F9)" : L"Calibrate 4 Corners (F9)",
+               BTN_CALIBRATE, false, !calibrated, false);
+        addBtn(218, 48, 82, 28, adjustingCorners ? L"Done" : L"Adjust", BTN_ADJUST, adjustingCorners);
+        addBtn(306, 48, 76, 28, L"Grid (F4)", BTN_GRID, showDebugGrid);
+
+        // Row 2: POV Switcher (84..112)
+        addBtn(14, 84, 118, 26, L"POV: Auto", BTN_POV_AUTO, povMode == 0);
+        addBtn(138, 84, 118, 26, L"Your POV", BTN_POV_USER, povMode == 1);
+        addBtn(262, 84, 120, 26, L"Enemy POV", BTN_POV_ENEMY, povMode == 2);
+
+        // Mini-Board Card (120..382)
+        fillRoundRect(g, Gdiplus::RectF(14, 120, PANEL_W - 28, 262), 8.0f, Gdiplus::Color(255, 20, 21, 34));
+        drawRoundRect(g, Gdiplus::RectF(14, 120, PANEL_W - 28, 262), 8.0f, Gdiplus::Color(255, 44, 46, 70), 1.0f);
+
+        const bool enemyFlip = (povMode == 2);
+        std::wostringstream mbHdr;
+        if (!calibrated) mbHdr << L"MINI-BOARD: Click 'Calibrate 4 Corners' above";
+        else if (paused) mbHdr << L"MINI-BOARD: PAUSED";
+        else if (targetMinimized) mbHdr << L"MINI-BOARD: Game window minimized";
+        else {
+            mbHdr << (enemyFlip ? L"ENEMY POV (180 deg)" : L"YOUR POV")
+                  << L"  |  Vision " << std::round((lastCaptureMs + stableObs.visionMs) * 10.0) / 10.0 << L" ms";
+            if (hasRel && !targetTitle.empty()) {
+                mbHdr << L"  |  " << utf8ToWide(targetTitle);
+            }
+        }
+        drawTextClipped(g, mbHdr.str(), fSmall, Gdiplus::RectF(24, 125, PANEL_W - 48, 18), cMuted);
+
+        const float cellSz = 20.0f;
+        const float bw = cellSz * 11.0f; // 220
+        const float bx = (PANEL_W - bw) * 0.5f;
+        const float by = 148.0f;
+        miniBoardRect = Gdiplus::RectF(bx, by, bw, bw);
+
+        // Column & Row Labels (A-K, 1-11)
+        Gdiplus::Font fAxis(L"Segoe UI", 9.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        for (int i = 0; i < 11; ++i) {
+            const int colIdx = enemyFlip ? (10 - i) : i;
+            std::wstring colCh(1, static_cast<wchar_t>(L'A' + colIdx));
+            drawTextClipped(g, colCh, fAxis, Gdiplus::RectF(bx + i * cellSz, by + bw + 1, cellSz, 13), cMuted, Gdiplus::StringAlignmentCenter);
+            const int rowNum = enemyFlip ? (i + 1) : (11 - i);
+            drawTextClipped(g, std::to_wstring(rowNum), fAxis, Gdiplus::RectF(bx - 18, by + i * cellSz, 16, cellSz), cMuted, Gdiplus::StringAlignmentFar);
+        }
+
+        for (int r = 0; r < 11; ++r) {
+            for (int c = 0; c < 11; ++c) {
+                const int vr = enemyFlip ? (10 - r) : r;
+                const int vc = enemyFlip ? (10 - c) : c;
+                Gdiplus::Color tileCol(255, 36, 34, 52);
+                if (r == 0) tileCol = Gdiplus::Color(255, 74, 62, 34);
+                else if (r == 10) tileCol = Gdiplus::Color(255, 76, 36, 52);
+                Gdiplus::SolidBrush tBr(tileCol);
+                g.FillRectangle(&tBr, bx + vc * cellSz + 1.2f, by + vr * cellSz + 1.2f, cellSz - 2.4f, cellSz - 2.4f);
+            }
+        }
+
+        // Spirit Vision Shortest Paths on Mini-Board
+        auto drawMiniPath = [&](int side, Gdiplus::Color pCol, float off) {
+            auto path = fog::extractShortestPath(curState, side);
+            if (path.size() < 2) return;
+            Gdiplus::Pen spPen(pCol, 1.8f);
+            spPen.SetDashStyle(Gdiplus::DashStyleDot);
+            std::vector<Gdiplus::PointF> pts;
+            pts.reserve(path.size());
+            for (const auto& cell : path) {
+                const int vr = enemyFlip ? (10 - cell.first) : cell.first;
+                const int vc = enemyFlip ? (10 - cell.second) : cell.second;
+                pts.emplace_back(bx + (vc + 0.5f) * cellSz + off, by + (vr + 0.5f) * cellSz + off);
+            }
+            g.DrawLines(&spPen, pts.data(), static_cast<INT>(pts.size()));
+        };
+        drawMiniPath(0, Gdiplus::Color(165, 250, 204, 21), -1.0f);
+        drawMiniPath(1, Gdiplus::Color(165, 251, 113, 133), 1.0f);
+
+        // Mother Vine
+        if (curState.vines[0].active) {
+            const int vr = enemyFlip ? (9 - curState.vines[0].r) : curState.vines[0].r;
+            const int vGap = enemyFlip ? (10 - curState.vines[0].gap) : curState.vines[0].gap;
+            Gdiplus::SolidBrush vBr(Gdiplus::Color(255, 16, 185, 129));
+            for (int vc = 0; vc < 11; ++vc) {
+                if (vc == vGap) continue;
+                g.FillRectangle(&vBr, bx + vc * cellSz + 1.5f, by + (vr + 1) * cellSz - 1.5f, cellSz - 3.0f, 3.0f);
+            }
+        }
+
+        // Seals (including Decoys marked dashed violet)
+        for (int i = 0; i < curState.sealCount; ++i) {
+            const auto& se = curState.sealList[i];
+            if (!se.active()) continue;
+            const bool isDec = se.isDecoy();
+            Gdiplus::Color sCol = isDec
+                ? Gdiplus::Color(200, 168, 85, 247)
+                : (se.owner() == 0 ? Gdiplus::Color(255, 234, 179, 8) : Gdiplus::Color(255, 225, 29, 72));
+            Gdiplus::SolidBrush sBr(sCol);
+            const auto sh = se.getShape();
+            if (sh == fog::SealShape::SEAL_H || sh == fog::SealShape::GIANT_H || sh == fog::SealShape::DECOY_H) {
+                const int span = (sh == fog::SealShape::GIANT_H) ? 4 : 2;
+                const int vr = enemyFlip ? (9 - se.r) : se.r;
+                const int vc = enemyFlip ? (11 - se.c - span) : se.c;
+                Gdiplus::RectF sr(bx + vc * cellSz + 1.0f, by + (vr + 1) * cellSz - 2.0f, span * cellSz - 2.0f, 4.0f);
+                g.FillRectangle(&sBr, sr);
+                if (isDec) {
+                    Gdiplus::Pen dp(Gdiplus::Color(255, 233, 213, 255), 1.0f);
+                    dp.SetDashStyle(Gdiplus::DashStyleDot);
+                    g.DrawRectangle(&dp, sr);
+                }
+            } else {
+                const int span = (sh == fog::SealShape::GIANT_V) ? 4 : 2;
+                const int vr = enemyFlip ? (11 - se.r - span) : se.r;
+                const int vc = enemyFlip ? (9 - se.c) : se.c;
+                Gdiplus::RectF sr(bx + (vc + 1) * cellSz - 2.0f, by + vr * cellSz + 1.0f, 4.0f, span * cellSz - 2.0f);
+                g.FillRectangle(&sBr, sr);
+                if (isDec) {
+                    Gdiplus::Pen dp(Gdiplus::Color(255, 233, 213, 255), 1.0f);
+                    dp.SetDashStyle(Gdiplus::DashStyleDot);
+                    g.DrawRectangle(&dp, sr);
+                }
+            }
+        }
+
+        // Pawns
+        auto drawMiniPawn = [&](int r, int c, Gdiplus::Color fill, Gdiplus::Color rim) {
+            const int vr = enemyFlip ? (10 - r) : r;
+            const int vc = enemyFlip ? (10 - c) : c;
+            const float cx = bx + (vc + 0.5f) * cellSz;
+            const float cy = by + (vr + 0.5f) * cellSz;
+            Gdiplus::SolidBrush br(fill);
+            Gdiplus::Pen pen(rim, 2.0f);
+            g.FillEllipse(&br, cx - 6.5f, cy - 6.5f, 13.0f, 13.0f);
+            g.DrawEllipse(&pen, cx - 6.5f, cy - 6.5f, 13.0f, 13.0f);
+        };
+        drawMiniPawn(curState.pR[1], curState.pC[1], Gdiplus::Color(255, 190, 18, 60), Gdiplus::Color(255, 253, 164, 175));
+        drawMiniPawn(curState.pR[0], curState.pC[0], Gdiplus::Color(255, 202, 138, 4), Gdiplus::Color(255, 254, 240, 138));
+
+        // Thread-safe copy of latest search info
+        fog::SearchInfo infoCopy;
+        int stmCopy = 0;
+        bool okInfo = false;
+        bool doneCopy = false;
+        bool ponderCopy = false;
+        std::chrono::steady_clock::time_point startCopy{};
+        {
+            std::lock_guard<std::mutex> lk(infoMtx);
+            infoCopy = latestInfo;
+            stmCopy = infoSideToMove;
+            okInfo = hasInfo;
+            doneCopy = searchComplete;
+            ponderCopy = searchPondering;
+            startCopy = searchStartTp;
+        }
+
+        // #1 Best Move inside Mini-Board
+        if (calibrated && okInfo && !infoCopy.lines.empty()) {
+            const auto& top = infoCopy.lines[0];
+            const fog::MoveKind mk = fog::moveKind(top.move);
+            const int a = fog::moveA(top.move);
+            const int b = fog::moveB(top.move);
+            const Gdiplus::Color mCol = (stmCopy == 0)
+                ? Gdiplus::Color(255, 34, 211, 238)
+                : Gdiplus::Color(255, 251, 113, 133);
+            if (mk == fog::MoveKind::STEP || mk == fog::MoveKind::PWR_DOOR || mk == fog::MoveKind::PWR_TYRANT) {
+                const int r1 = enemyFlip ? (10 - curState.pR[stmCopy]) : curState.pR[stmCopy];
+                const int c1 = enemyFlip ? (10 - curState.pC[stmCopy]) : curState.pC[stmCopy];
+                const int r2 = enemyFlip ? (10 - a) : a;
+                const int c2 = enemyFlip ? (10 - b) : b;
+                Gdiplus::Pen ap(mCol, 2.8f);
+                Gdiplus::AdjustableArrowCap cap(4.0f, 4.0f, true);
+                ap.SetCustomEndCap(&cap);
+                g.DrawLine(&ap, bx + (c1 + 0.5f) * cellSz, by + (r1 + 0.5f) * cellSz,
+                           bx + (c2 + 0.5f) * cellSz, by + (r2 + 0.5f) * cellSz);
+            } else if (mk == fog::MoveKind::SEAL_H || mk == fog::MoveKind::PWR_GIANT_H) {
+                const int span = (mk == fog::MoveKind::PWR_GIANT_H) ? 4 : 2;
+                const int vr = enemyFlip ? (9 - a) : a;
+                const int vc = enemyFlip ? (11 - b - span) : b;
+                Gdiplus::SolidBrush sb(mCol);
+                g.FillRectangle(&sb, bx + vc * cellSz + 1.0f, by + (vr + 1) * cellSz - 2.0f, span * cellSz - 2.0f, 4.0f);
+            } else if (mk == fog::MoveKind::SEAL_V || mk == fog::MoveKind::PWR_GIANT_V) {
+                const int span = (mk == fog::MoveKind::PWR_GIANT_V) ? 4 : 2;
+                const int vr = enemyFlip ? (11 - a - span) : a;
+                const int vc = enemyFlip ? (9 - b) : b;
+                Gdiplus::SolidBrush sb(mCol);
+                g.FillRectangle(&sb, bx + (vc + 1) * cellSz - 2.0f, by + vr * cellSz + 1.0f, 4.0f, span * cellSz - 2.0f);
+            }
+        }
+
+        // Eval Bar (390..402)
+        double evalNorm = 0.0;
+        std::wstring evalText = L"+0.00";
+        if (okInfo && !infoCopy.lines.empty()) {
+            const auto& top = infoCopy.lines[0];
+            const int p0Score = (stmCopy == 0) ? top.score : -top.score;
+            const int p0Win = (stmCopy == 0) ? top.winInMoves : -top.winInMoves;
+            const double povScore = enemyFlip ? -p0Score : p0Score;
+            evalNorm = top.isWinScore ? ((enemyFlip ? -p0Win : p0Win) > 0 ? 1.0 : -1.0)
+                                      : std::tanh((povScore / 100.0) / 3.5);
+            if (top.isWinScore) {
+                const int w = enemyFlip ? -p0Win : p0Win;
+                evalText = (w > 0 ? L"Win in " : L"Loss in ") + std::to_wstring(std::abs(w));
+            } else {
+                wchar_t buf[24];
+                std::swprintf(buf, 24, L"%+.2f", povScore / 100.0);
+                evalText = buf;
+            }
+        }
+        const float barX = 14.0f, barY = 390.0f, barW = PANEL_W - 28.0f, barH = 12.0f;
+        const float pct = std::clamp(0.5f + 0.46f * static_cast<float>(evalNorm), 0.04f, 0.96f);
+        fillRoundRect(g, Gdiplus::RectF(barX, barY, barW, barH), 4.0f,
+                      enemyFlip ? Gdiplus::Color(255, 234, 179, 8) : Gdiplus::Color(255, 225, 29, 72));
+        fillRoundRect(g, Gdiplus::RectF(barX, barY, barW * pct, barH), 4.0f,
+                      enemyFlip ? Gdiplus::Color(255, 225, 29, 72) : Gdiplus::Color(255, 234, 179, 8));
+        Gdiplus::Pen midPen(Gdiplus::Color(220, 255, 255, 255), 1.5f);
+        g.DrawLine(&midPen, barX + barW * 0.5f, barY - 1, barX + barW * 0.5f, barY + barH + 1);
+
+        // #1 Best Move Card + Search Progress Bar (410..486)
+        fillRoundRect(g, Gdiplus::RectF(14, 410, PANEL_W - 28, 76), 8.0f, Gdiplus::Color(255, 24, 26, 40));
+        drawRoundRect(g, Gdiplus::RectF(14, 410, PANEL_W - 28, 76), 8.0f,
+                      stmCopy == 1 ? Gdiplus::Color(255, 225, 29, 72) : Gdiplus::Color(255, 234, 179, 8), 1.4f);
+
+        Gdiplus::Font fTag(L"Segoe UI", 10.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::Font fBest(L"Segoe UI", 20.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+
+        const std::wstring tagStr = (stmCopy == 1) ? L"#1 ENEMY BEST MOVE (THREAT)" : L"#1 BEST MOVE (YOUR TURN)";
+        drawTextClipped(g, tagStr, fTag, Gdiplus::RectF(24, 416, 240, 16), stmCopy == 1 ? cCrim : cGold);
+
+        // Search status pill (LOCKED / THINKING / PONDER)
+        std::wstring sPill = L"IDLE";
+        Gdiplus::Color pillBg(255, 42, 44, 62), pillFg(255, 160, 164, 190);
+        double prog = 0.0;
+        if (calibrated && !paused) {
+            if (ponderCopy) {
+                sPill = L"PONDER";
+                pillBg = Gdiplus::Color(255, 56, 30, 82);
+                pillFg = Gdiplus::Color(255, 216, 180, 254);
+                prog = 1.0;
+            } else if (doneCopy && okInfo) {
+                sPill = L"LOCKED";
+                pillBg = Gdiplus::Color(255, 16, 72, 54);
+                pillFg = Gdiplus::Color(255, 110, 231, 183);
+                prog = 1.0;
+            } else if (activeReqId > 0) {
+                sPill = L"THINKING";
+                pillBg = Gdiplus::Color(255, 86, 62, 16);
+                pillFg = Gdiplus::Color(255, 253, 224, 71);
+                auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startCopy).count();
+                prog = std::clamp(ms / std::max(1, thinkMs), 0.05, 0.98);
+            }
+        }
+        fillRoundRect(g, Gdiplus::RectF(PANEL_W - 94, 415, 70, 18), 4.0f, pillBg);
+        Gdiplus::SolidBrush pillTxtBr(pillFg);
+        drawTextClipped(g, sPill, fBoldSmall, Gdiplus::RectF(PANEL_W - 94, 415, 70, 18), pillTxtBr, Gdiplus::StringAlignmentCenter);
+
+        std::wstring bestLabel = calibrated ? L"Waiting for board..." : L"Calibrate board first";
+        if (calibrated && okInfo && !infoCopy.lines.empty()) {
+            bestLabel = utf8ToWide(infoCopy.lines[0].moveLabel) + L"  (" + evalText + L")";
+        }
+        drawTextClipped(g, bestLabel, fBest, Gdiplus::RectF(24, 434, PANEL_W - 48, 26), stmCopy == 1 ? cCrim : cCyan);
+
+        const int d0 = fog::bfsDist(curState, 0);
+        const int d1 = fog::bfsDist(curState, 1);
+        std::wostringstream distStr;
+        distStr << L"You: " << d0 << L" to go  |  Rival: " << d1 << L" to go";
+        if (okInfo) {
+            distStr << L"  |  d" << infoCopy.depth << L" (" << (infoCopy.nps / 1000) << L"k/s)";
+        }
+        drawTextClipped(g, distStr.str(), fSmall, Gdiplus::RectF(24, 462, PANEL_W - 48, 16), cMuted);
+
+        // Progress bar along bottom of Best Move card
+        fillRoundRect(g, Gdiplus::RectF(24, 480, PANEL_W - 48, 3), 1.5f, Gdiplus::Color(255, 36, 38, 56));
+        if (prog > 0.0) {
+            fillRoundRect(g, Gdiplus::RectF(24, 480, static_cast<float>((PANEL_W - 48) * prog), 3), 1.5f, pillFg);
+        }
+
+        // Top 3 Candidate Lines (494..582)
+        Gdiplus::Font fPv(L"Segoe UI", 11.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        for (int i = 0; i < 3; ++i) {
+            const float ry = 494.0f + i * 29.0f;
+            fillRoundRect(g, Gdiplus::RectF(14, ry, PANEL_W - 28, 25), 6.0f, Gdiplus::Color(255, 22, 23, 36));
+            drawRoundRect(g, Gdiplus::RectF(14, ry, PANEL_W - 28, 25), 6.0f, Gdiplus::Color(255, 44, 46, 68), 1.0f);
+
+            if (okInfo && i < static_cast<int>(infoCopy.lines.size())) {
+                const auto& l = infoCopy.lines[i];
+                const int lp0 = (stmCopy == 0) ? l.score : -l.score;
+                const double lev = (enemyFlip ? -lp0 : lp0) / 100.0;
+                wchar_t evBuf[24];
+                std::swprintf(evBuf, 24, L"%+.2f", lev);
+                std::wostringstream pvTxt;
+                pvTxt << L"#" << (i + 1) << L" [" << evBuf << L"] ";
+                for (size_t k = 0; k < l.pvLabels.size() && k < 3; ++k) {
+                    if (k) pvTxt << L" -> ";
+                    pvTxt << utf8ToWide(l.pvLabels[k]);
+                }
+                drawTextClipped(g, pvTxt.str(), fPv, Gdiplus::RectF(22, ry, PANEL_W - 44, 25), i == 0 ? cWhite : cMuted);
+            } else {
+                drawTextClipped(g, L"-", fPv, Gdiplus::RectF(22, ry, PANEL_W - 44, 25), cMuted);
+            }
+        }
+
+        // Pathways & State Overrides (588..650)
+        addBtn(14, 588, 180, 26, L"You: " + utf8ToWide(fog::pathwayName(DUEL_PATHWAYS[p0PathIdx])), BTN_PATH_P0);
+        addBtn(202, 588, 180, 26, L"Rival: " + utf8ToWide(fog::pathwayName(DUEL_PATHWAYS[p1PathIdx])), BTN_PATH_P1);
+
+        addBtn(14, 620, 118, 26, manualPowerUsed[0] ? L"My Pwr: USED" : L"My Pwr: Ready", BTN_PWR_USED_0, manualPowerUsed[0]);
+        addBtn(138, 620, 118, 26, manualPowerUsed[1] ? L"Opp Pwr: USED" : L"Opp Pwr: Ready", BTN_PWR_USED_1, manualPowerUsed[1]);
+        const wchar_t* lawTxt = (manualLawOnRival == 1) ? L"Law: NoSeal"
+                              : (manualLawOnRival == 2) ? L"Law: NoStep" : L"Law: None";
+        addBtn(262, 620, 120, 26, lawTxt, BTN_LAW_CYCLE, manualLawOnRival > 0);
+
+        // Think-Time + 2nd Arrow (654..680)
+        addBtn(14, 654, 82, 25, L"1.5s Fast", BTN_TIME_1500, thinkMs == 1500);
+        addBtn(102, 654, 86, 25, L"3.5s Deep", BTN_TIME_3500, thinkMs == 3500);
+        addBtn(194, 654, 82, 25, L"5.0s Max", BTN_TIME_5000, thinkMs == 5000);
+        addBtn(282, 654, 100, 25, showSecondArrow ? L"#2 Arrow: ON" : L"#2 Arrow: OFF", BTN_TOGGLE_2ND, showSecondArrow);
+
+        // Action Buttons (688..718)
+        addBtn(14, 688, 92, 28, L"Analyze (F6)", BTN_ANALYZE);
+        addBtn(112, 688, 90, 28, paused ? L"Resume (F8)" : L"Pause (F8)", BTN_PAUSE, paused);
+        addBtn(208, 688, 86, 28, L"Reset (F5)", BTN_RESET);
+        addBtn(300, 688, 82, 28, L"Exit (F10)", BTN_EXIT, false, false, true);
+
+        // Footer hint (722..740)
+        drawTextClipped(g, L"Right-click Seal on Mini-Board to mark Spectator decoy", fSmall,
+                        Gdiplus::RectF(14, 720, PANEL_W - 28, 18), cMuted, Gdiplus::StringAlignmentCenter);
+    }
+
     void renderPanel(HDC hdc) {
         HDC hMem = CreateCompatibleDC(hdc);
         HBITMAP hBmp = CreateCompatibleBitmap(hdc, PANEL_W, PANEL_H);
         HGDIOBJ old = SelectObject(hMem, hBmp);
-
         {
             Gdiplus::Graphics g(hMem);
-            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-
-            buttons.clear();
-            auto addBtn = [&](float x, float y, float w, float h, const std::wstring& txt,
-                              int id, bool active = false, bool primary = false, bool danger = false) {
-                UiButton b{Gdiplus::RectF(x, y, w, h), txt, id, active, primary, danger};
-                buttons.push_back(b);
-
-                const bool hov = (hoverBtnId == id);
-                Gdiplus::Color bg(255, 30, 30, 46);
-                Gdiplus::Color border(255, 58, 58, 86);
-                Gdiplus::Color fg(255, 232, 234, 244);
-
-                if (primary) {
-                    bg = hov ? Gdiplus::Color(255, 250, 204, 21) : Gdiplus::Color(255, 234, 179, 8);
-                    border = Gdiplus::Color(255, 253, 224, 71);
-                    fg = Gdiplus::Color(255, 16, 16, 24);
-                } else if (active) {
-                    bg = Gdiplus::Color(255, 24, 68, 86);
-                    border = Gdiplus::Color(255, 34, 211, 238);
-                    fg = Gdiplus::Color(255, 165, 243, 252);
-                } else if (danger) {
-                    bg = hov ? Gdiplus::Color(255, 159, 18, 57) : Gdiplus::Color(255, 120, 20, 48);
-                    border = Gdiplus::Color(255, 225, 29, 72);
-                    fg = Gdiplus::Color(255, 254, 205, 211);
-                } else if (hov) {
-                    bg = Gdiplus::Color(255, 44, 44, 68);
-                    border = Gdiplus::Color(255, 100, 104, 148);
-                }
-
-                Gdiplus::SolidBrush br(bg);
-                Gdiplus::Pen pen(border, 1.2f);
-                g.FillRectangle(&br, b.rect);
-                g.DrawRectangle(&pen, b.rect);
-
-                Gdiplus::Font f(L"Segoe UI", 11.5f, (primary || active) ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-                Gdiplus::StringFormat sf;
-                sf.SetAlignment(Gdiplus::StringAlignmentCenter);
-                sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-                Gdiplus::SolidBrush tBr(fg);
-                g.DrawString(txt.c_str(), -1, &f, b.rect, &sf, &tBr);
-            };
-
-            // Background + border
-            Gdiplus::SolidBrush bgBr(Gdiplus::Color(255, 16, 16, 26));
-            Gdiplus::Pen framePen(Gdiplus::Color(255, 56, 56, 84), 1.5f);
-            g.FillRectangle(&bgBr, 0, 0, PANEL_W, PANEL_H);
-            g.DrawRectangle(&framePen, 0.5f, 0.5f, PANEL_W - 1.0f, PANEL_H - 1.0f);
-
-            // Draggable Header
-            Gdiplus::SolidBrush hdrBr(Gdiplus::Color(255, 24, 24, 38));
-            g.FillRectangle(&hdrBr, 1, 1, PANEL_W - 2, 34);
-            Gdiplus::Font fHdr(L"Segoe UI", 12.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            Gdiplus::Font fSub(L"Segoe UI", 10.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            Gdiplus::SolidBrush cGold(Gdiplus::Color(255, 250, 204, 21));
-            Gdiplus::SolidBrush cWhite(Gdiplus::Color(255, 238, 240, 248));
-            Gdiplus::SolidBrush cMuted(Gdiplus::Color(255, 148, 152, 178));
-            Gdiplus::SolidBrush cCyan(Gdiplus::Color(255, 103, 232, 249));
-            Gdiplus::SolidBrush cCrim(Gdiplus::Color(255, 251, 113, 133));
-
-            g.DrawString(L"FOG LABYRINTH ENGINE", -1, &fHdr, Gdiplus::PointF(12, 9), &cGold);
-            g.DrawString(L"(Drag here)", -1, &fSub, Gdiplus::PointF(184, 11), &cMuted);
-            addBtn(PANEL_W - 34, 6, 26, 22, L"✕", BTN_CLOSE, false, false, true);
-
-            // Calibrate Button
-            addBtn(14, 42, PANEL_W - 28, 30,
-                   calibrated ? L"✓ Board Calibrated — Recalibrate (F9)" : L"⚠ Click to Calibrate 4 Corners (F9)",
-                   BTN_CALIBRATE, calibrated, !calibrated, false);
-
-            // POV Toggle Row
-            addBtn(14, 78, 112, 26, L"POV: Auto", BTN_POV_AUTO, povMode == 0);
-            addBtn(134, 78, 112, 26, L"Your POV", BTN_POV_USER, povMode == 1);
-            addBtn(254, 78, 112, 26, L"Enemy POV", BTN_POV_ENEMY, povMode == 2);
-
-            // Live Mini-Board Header
-            std::wostringstream mbHdr;
-            if (!calibrated) mbHdr << L"MINI-BOARD: Waiting for 4-corner calibration";
-            else if (paused) mbHdr << L"MINI-BOARD: PAUSED";
-            else {
-                const bool flip = (povMode == 2);
-                mbHdr << (flip ? L"ENEMY POV (180°)" : L"YOUR POV")
-                      << L" · Vision " << std::round((lastCaptureMs + stableObs.visionMs) * 10.0) / 10.0 << L"ms";
-            }
-            g.DrawString(mbHdr.str().c_str(), -1, &fSub, Gdiplus::PointF(14, 110), &cMuted);
-
-            // Live Detected 11x11 Mini-Board (242x242 centered at x=69, y=128)
-            const float bx = 69.0f, by = 128.0f, cellSz = 22.0f, bw = cellSz * 11.0f;
-            Gdiplus::SolidBrush mbBg(Gdiplus::Color(255, 22, 20, 32));
-            Gdiplus::Pen mbBorder(Gdiplus::Color(255, 52, 50, 78), 1.5f);
-            g.FillRectangle(&mbBg, bx - 4, by - 4, bw + 8, bw + 8);
-            g.DrawRectangle(&mbBorder, bx - 4, by - 4, bw + 8, bw + 8);
-
-            const bool enemyFlip = (povMode == 2);
-            for (int r = 0; r < 11; ++r) {
-                for (int c = 0; c < 11; ++c) {
-                    const int vr = enemyFlip ? (10 - r) : r;
-                    const int vc = enemyFlip ? (10 - c) : c;
-                    Gdiplus::Color tileCol(255, 36, 33, 52);
-                    if (r == 0) tileCol = Gdiplus::Color(255, 72, 62, 34);
-                    else if (r == 10) tileCol = Gdiplus::Color(255, 76, 36, 50);
-                    Gdiplus::SolidBrush tBr(tileCol);
-                    g.FillRectangle(&tBr, bx + vc * cellSz + 1.5f, by + vr * cellSz + 1.5f, cellSz - 3.0f, cellSz - 3.0f);
-                }
-            }
-
-            // Draw Mother Vine on Mini-Board
-            if (curState.vines[0].active) {
-                const int vr = enemyFlip ? (9 - curState.vines[0].r) : curState.vines[0].r;
-                const int vGap = enemyFlip ? (10 - curState.vines[0].gap) : curState.vines[0].gap;
-                Gdiplus::SolidBrush vBr(Gdiplus::Color(255, 16, 185, 129));
-                for (int vc = 0; vc < 11; ++vc) {
-                    if (vc == vGap) continue;
-                    g.FillRectangle(&vBr, bx + vc * cellSz + 2.0f, by + (vr + 1) * cellSz - 1.5f, cellSz - 4.0f, 3.0f);
-                }
-            }
-
-            // Draw Placed Seals on Mini-Board
-            for (int i = 0; i < curState.sealCount; ++i) {
-                const auto& se = curState.sealList[i];
-                if (!se.active()) continue;
-                Gdiplus::SolidBrush sBr(se.owner() == 0 ? Gdiplus::Color(255, 234, 179, 8) : Gdiplus::Color(255, 225, 29, 72));
-                const auto sh = se.getShape();
-                if (sh == fog::SealShape::SEAL_H || sh == fog::SealShape::GIANT_H) {
-                    const int span = (sh == fog::SealShape::GIANT_H) ? 4 : 2;
-                    const int vr = enemyFlip ? (9 - se.r) : se.r;
-                    const int vc = enemyFlip ? (11 - se.c - span) : se.c;
-                    g.FillRectangle(&sBr, bx + vc * cellSz + 1.0f, by + (vr + 1) * cellSz - 2.0f, span * cellSz - 2.0f, 4.0f);
-                } else if (sh == fog::SealShape::SEAL_V || sh == fog::SealShape::GIANT_V) {
-                    const int span = (sh == fog::SealShape::GIANT_V) ? 4 : 2;
-                    const int vr = enemyFlip ? (11 - se.r - span) : se.r;
-                    const int vc = enemyFlip ? (9 - se.c) : se.c;
-                    g.FillRectangle(&sBr, bx + (vc + 1) * cellSz - 2.0f, by + vr * cellSz + 1.0f, 4.0f, span * cellSz - 2.0f);
-                }
-            }
-
-            // Draw Pawns on Mini-Board
-            auto drawPawn = [&](int r, int c, Gdiplus::Color fill, Gdiplus::Color rim) {
-                const int vr = enemyFlip ? (10 - r) : r;
-                const int vc = enemyFlip ? (10 - c) : c;
-                const float cx = bx + (vc + 0.5f) * cellSz;
-                const float cy = by + (vr + 0.5f) * cellSz;
-                Gdiplus::SolidBrush br(fill);
-                Gdiplus::Pen pen(rim, 2.0f);
-                g.FillEllipse(&br, cx - 7.0f, cy - 7.0f, 14.0f, 14.0f);
-                g.DrawEllipse(&pen, cx - 7.0f, cy - 7.0f, 14.0f, 14.0f);
-            };
-            drawPawn(curState.pR[1], curState.pC[1], Gdiplus::Color(255, 190, 18, 60), Gdiplus::Color(255, 253, 164, 175));
-            drawPawn(curState.pR[0], curState.pC[0], Gdiplus::Color(255, 202, 138, 4), Gdiplus::Color(255, 254, 240, 138));
-
-            // Draw #1 Best Move inside Mini-Board
-            fog::SearchInfo infoCopy;
-            int stmCopy = 0;
-            bool okInfo = false;
-            {
-                std::lock_guard<std::mutex> lk(infoMtx);
-                infoCopy = latestInfo;
-                stmCopy = infoSideToMove;
-                okInfo = hasInfo;
-            }
-
-            if (calibrated && okInfo && !infoCopy.lines.empty()) {
-                const auto& top = infoCopy.lines[0];
-                const fog::MoveKind mk = fog::moveKind(top.move);
-                const int a = fog::moveA(top.move);
-                const int b = fog::moveB(top.move);
-                const Gdiplus::Color mCol = (stmCopy == 0)
-                    ? Gdiplus::Color(255, 34, 211, 238)
-                    : Gdiplus::Color(255, 251, 113, 133);
-                if (mk == fog::MoveKind::STEP || mk == fog::MoveKind::PWR_DOOR || mk == fog::MoveKind::PWR_TYRANT) {
-                    const int r1 = enemyFlip ? (10 - curState.pR[stmCopy]) : curState.pR[stmCopy];
-                    const int c1 = enemyFlip ? (10 - curState.pC[stmCopy]) : curState.pC[stmCopy];
-                    const int r2 = enemyFlip ? (10 - a) : a;
-                    const int c2 = enemyFlip ? (10 - b) : b;
-                    Gdiplus::Pen ap(mCol, 3.0f);
-                    Gdiplus::AdjustableArrowCap cap(4.0f, 4.0f, true);
-                    ap.SetCustomEndCap(&cap);
-                    g.DrawLine(&ap, bx + (c1 + 0.5f) * cellSz, by + (r1 + 0.5f) * cellSz,
-                               bx + (c2 + 0.5f) * cellSz, by + (r2 + 0.5f) * cellSz);
-                } else if (mk == fog::MoveKind::SEAL_H || mk == fog::MoveKind::PWR_GIANT_H) {
-                    const int span = (mk == fog::MoveKind::PWR_GIANT_H) ? 4 : 2;
-                    const int vr = enemyFlip ? (9 - a) : a;
-                    const int vc = enemyFlip ? (11 - b - span) : b;
-                    Gdiplus::SolidBrush sb(mCol);
-                    g.FillRectangle(&sb, bx + vc * cellSz + 1.0f, by + (vr + 1) * cellSz - 2.0f, span * cellSz - 2.0f, 4.0f);
-                } else if (mk == fog::MoveKind::SEAL_V || mk == fog::MoveKind::PWR_GIANT_V) {
-                    const int span = (mk == fog::MoveKind::PWR_GIANT_V) ? 4 : 2;
-                    const int vr = enemyFlip ? (11 - a - span) : a;
-                    const int vc = enemyFlip ? (9 - b) : b;
-                    Gdiplus::SolidBrush sb(mCol);
-                    g.FillRectangle(&sb, bx + (vc + 1) * cellSz - 2.0f, by + vr * cellSz + 1.0f, 4.0f, span * cellSz - 2.0f);
-                }
-            }
-
-            // Horizontal Eval Bar (y=382..394)
-            double evalNorm = 0.0; // >0 = Gold ahead
-            std::wstring evalText = L"+0.00";
-            if (okInfo && !infoCopy.lines.empty()) {
-                const auto& top = infoCopy.lines[0];
-                const int p0Score = (stmCopy == 0) ? top.score : -top.score;
-                const int p0Win = (stmCopy == 0) ? top.winInMoves : -top.winInMoves;
-                const double povScore = enemyFlip ? -p0Score : p0Score;
-                evalNorm = top.isWinScore ? ((enemyFlip ? -p0Win : p0Win) > 0 ? 1.0 : -1.0)
-                                          : std::tanh((povScore / 100.0) / 3.5);
-                if (top.isWinScore) {
-                    const int w = enemyFlip ? -p0Win : p0Win;
-                    evalText = (w > 0 ? L"Win in " : L"Loss in ") + std::to_wstring(std::abs(w));
-                } else {
-                    wchar_t buf[24];
-                    std::swprintf(buf, 24, L"%+.2f", povScore / 100.0);
-                    evalText = buf;
-                }
-            }
-            const float barX = 14.0f, barY = 382.0f, barW = PANEL_W - 28.0f, barH = 12.0f;
-            const float pct = std::clamp(0.5f + 0.46f * static_cast<float>(evalNorm), 0.04f, 0.96f);
-            Gdiplus::SolidBrush leftBr(enemyFlip ? Gdiplus::Color(255, 225, 29, 72) : Gdiplus::Color(255, 234, 179, 8));
-            Gdiplus::SolidBrush rightBr(enemyFlip ? Gdiplus::Color(255, 234, 179, 8) : Gdiplus::Color(255, 225, 29, 72));
-            g.FillRectangle(&leftBr, barX, barY, barW * pct, barH);
-            g.FillRectangle(&rightBr, barX + barW * pct, barY, barW * (1.0f - pct), barH);
-            Gdiplus::Pen midPen(Gdiplus::Color(220, 255, 255, 255), 1.5f);
-            g.DrawLine(&midPen, barX + barW * 0.5f, barY - 1, barX + barW * 0.5f, barY + barH + 1);
-
-            // #1 Best Move Callout Box (y=402..468)
-            Gdiplus::SolidBrush bestBox(Gdiplus::Color(255, 26, 26, 40));
-            Gdiplus::Pen bestPen(stmCopy == 1 ? Gdiplus::Color(255, 225, 29, 72) : Gdiplus::Color(255, 234, 179, 8), 1.5f);
-            g.FillRectangle(&bestBox, 14.0f, 402.0f, PANEL_W - 28.0f, 66.0f);
-            g.DrawRectangle(&bestPen, 14.0f, 402.0f, PANEL_W - 28.0f, 66.0f);
-
-            Gdiplus::Font fTag(L"Segoe UI", 10.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            Gdiplus::Font fBest(L"Segoe UI", 20.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            const std::wstring tagStr = (stmCopy == 1)
-                ? L"#1 ENEMY BEST MOVE (THREAT)"
-                : L"#1 BEST MOVE (YOUR TURN)";
-            g.DrawString(tagStr.c_str(), -1, &fTag, Gdiplus::PointF(24, 408), stmCopy == 1 ? &cCrim : &cGold);
-
-            std::wstring bestLabel = L"Waiting for board...";
-            if (calibrated && okInfo && !infoCopy.lines.empty()) {
-                bestLabel = utf8ToWide(infoCopy.lines[0].moveLabel) + L"   (" + evalText + L")";
-            }
-            g.DrawString(bestLabel.c_str(), -1, &fBest, Gdiplus::PointF(24, 424), stmCopy == 1 ? &cCrim : &cCyan);
-
-            const int d0 = fog::bfsDist(curState, 0);
-            const int d1 = fog::bfsDist(curState, 1);
-            std::wostringstream distStr;
-            distStr << L"You: " << d0 << L" to go   |   Rival: " << d1 << L" to go";
-            if (okInfo) {
-                distStr << L"   |   d" << infoCopy.depth << L" (" << (infoCopy.nps / 1000) << L"k nps)";
-            }
-            g.DrawString(distStr.str().c_str(), -1, &fSub, Gdiplus::PointF(24, 450), &cMuted);
-
-            // Top 3 Candidate Lines (y=474..566)
-            Gdiplus::Font fPv(L"Segoe UI", 11.5f, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            for (int i = 0; i < 3; ++i) {
-                const float ry = 474.0f + i * 30.0f;
-                Gdiplus::SolidBrush rBg(Gdiplus::Color(255, 22, 22, 34));
-                Gdiplus::Pen rPen(Gdiplus::Color(255, 44, 44, 66), 1.0f);
-                g.FillRectangle(&rBg, 14.0f, ry, PANEL_W - 28.0f, 26.0f);
-                g.DrawRectangle(&rPen, 14.0f, ry, PANEL_W - 28.0f, 26.0f);
-
-                if (okInfo && i < static_cast<int>(infoCopy.lines.size())) {
-                    const auto& l = infoCopy.lines[i];
-                    const int lp0 = (stmCopy == 0) ? l.score : -l.score;
-                    const double lev = (enemyFlip ? -lp0 : lp0) / 100.0;
-                    wchar_t evBuf[24];
-                    std::swprintf(evBuf, 24, L"%+.2f", lev);
-                    std::wostringstream pvTxt;
-                    pvTxt << L"#" << (i + 1) << L" [" << evBuf << L"] ";
-                    for (size_t k = 0; k < l.pvLabels.size() && k < 3; ++k) {
-                        if (k) pvTxt << L" → ";
-                        pvTxt << utf8ToWide(l.pvLabels[k]);
-                    }
-                    g.DrawString(pvTxt.str().c_str(), -1, &fPv, Gdiplus::PointF(22, ry + 5), i == 0 ? &cWhite : &cMuted);
-                } else {
-                    g.DrawString(L"—", -1, &fPv, Gdiplus::PointF(22, ry + 5), &cMuted);
-                }
-            }
-
-            // Pathway Cyclers (y=570..598)
-            addBtn(14, 570, 172, 26, L"You: " + utf8ToWide(fog::pathwayName(DUEL_PATHWAYS[p0PathIdx])) + L" ▸", BTN_PATH_P0);
-            addBtn(194, 570, 172, 26, L"Rival: " + utf8ToWide(fog::pathwayName(DUEL_PATHWAYS[p1PathIdx])) + L" ▸", BTN_PATH_P1);
-
-            // Think-Time Presets (y=602..628)
-            g.DrawString(L"Think:", -1, &fSub, Gdiplus::PointF(16, 608), &cMuted);
-            addBtn(62, 602, 96, 25, L"1.5s Fast", BTN_TIME_1500, thinkMs == 1500);
-            addBtn(164, 602, 100, 25, L"3.5s Deep", BTN_TIME_3500, thinkMs == 3500);
-            addBtn(270, 602, 96, 25, L"5.0s Max", BTN_TIME_5000, thinkMs == 5000);
-
-            // Bottom Action Row (y=636..668)
-            addBtn(14, 636, 76, 30, L"Analyze", BTN_ANALYZE);
-            addBtn(95, 636, 62, 30, L"Grid", BTN_GRID, showDebugGrid);
-            addBtn(162, 636, 68, 30, paused ? L"Resume" : L"Pause", BTN_PAUSE, paused);
-            addBtn(235, 636, 64, 30, L"Reset", BTN_RESET);
-            addBtn(304, 636, 62, 30, L"Exit", BTN_EXIT, false, false, true);
-
-            // Footer
-            g.DrawString(L"Hotkeys: F9 Calibrate · F8 Pause · F6 Analyze · F4 Grid · F10 Exit",
-                         -1, &fSub, Gdiplus::PointF(14, 675), &cMuted);
+            renderPanelToGraphics(g);
         }
-
         BitBlt(hdc, 0, 0, PANEL_W, PANEL_H, hMem, 0, 0, SRCCOPY);
         SelectObject(hMem, old);
         DeleteObject(hBmp);
         DeleteDC(hMem);
     }
+
+    bool savePanelPreviewPNG(const std::wstring& outPath) {
+        Gdiplus::Bitmap bmp(PANEL_W, PANEL_H, PixelFormat32bppARGB);
+        {
+            Gdiplus::Graphics g(&bmp);
+            renderPanelToGraphics(g);
+        }
+        CLSID clsid{};
+        if (getPngEncoderClsid(&clsid) < 0) return false;
+        return bmp.Save(outPath.c_str(), &clsid, nullptr) == Gdiplus::Ok;
+    }
 };
 
 static OverlayApp* g_app = nullptr;
+
+inline int runPanelPreviewTest(const std::string& outPath) {
+    GdiplusGuard gdip;
+    if (!gdip.ok) return 1;
+    OverlayApp app;
+    app.calibrated = true;
+    app.hasRel = true;
+    app.targetTitle = "MuMu Player";
+    app.p0PathIdx = 0; // DOOR
+    app.p1PathIdx = 8; // JUSTICIAR
+    app.curState.pathway[0] = static_cast<uint8_t>(fog::Pathway::DOOR);
+    app.curState.pathway[1] = static_cast<uint8_t>(fog::Pathway::JUSTICIAR);
+    app.curState = fog::applyMove(app.curState, fog::makeMove(fog::MoveKind::STEP, 9, 5));
+    app.curState = fog::applyMove(app.curState, fog::makeMove(fog::MoveKind::SEAL_H, 8, 5));
+    app.curState = fog::applyMove(app.curState, fog::makeMove(fog::MoveKind::SEAL_V, 2, 4));
+    app.curState.sideToMove = 0;
+    fog::rebuildEdges(app.curState);
+    app.stableObs.visionMs = 0.85;
+    app.lastCaptureMs = 0.72;
+
+    fog::SearchEngine eng;
+    eng.startSearch(app.curState, 400, 3, 4, false, [&](const fog::SearchInfo& info, bool isFinal) {
+        if (isFinal) {
+            app.latestInfo = info;
+            app.hasInfo = true;
+            app.searchComplete = true;
+            app.infoSideToMove = 0;
+        }
+    }, false);
+
+    return app.savePanelPreviewPNG(utf8ToWide(outPath)) ? 0 : 1;
+}
 
 LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!g_app) return DefWindowProcW(hwnd, msg, wp, lp);
@@ -1084,32 +1565,65 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
-        case WM_MOUSEMOVE:
+        case WM_MOUSEMOVE: {
+            const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
+            const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
             if (g_app->calibrating) {
-                g_app->cursorX = static_cast<int>(static_cast<short>(LOWORD(lp)));
-                g_app->cursorY = static_cast<int>(static_cast<short>(HIWORD(lp)));
+                g_app->cursorX = x;
+                g_app->cursorY = y;
+                g_app->renderOverlay();
+            } else if (g_app->adjustingCorners && g_app->dragCornerIdx >= 0) {
+                g_app->calibCorners[g_app->dragCornerIdx] = {double(x), double(y)};
+                g_app->H.fit(g_app->calibCorners);
                 g_app->renderOverlay();
             }
             return 0;
+        }
 
-        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDOWN: {
+            const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
+            const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
             if (g_app->calibrating) {
-                const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
-                const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
                 g_app->finishCalibrationClick(x, y);
+            } else if (g_app->adjustingCorners) {
+                int best = -1;
+                double bestD = 22.0;
+                for (int i = 0; i < 4; ++i) {
+                    double d = std::hypot(x - g_app->calibCorners[i].x, y - g_app->calibCorners[i].y);
+                    if (d < bestD) { bestD = d; best = i; }
+                }
+                if (best >= 0) {
+                    g_app->dragCornerIdx = best;
+                    SetCapture(hwnd);
+                    g_app->renderOverlay();
+                }
+            }
+            return 0;
+        }
+
+        case WM_LBUTTONUP:
+            if (g_app->adjustingCorners && g_app->dragCornerIdx >= 0) {
+                g_app->dragCornerIdx = -1;
+                ReleaseCapture();
+                g_app->renderOverlay();
             }
             return 0;
 
         case WM_RBUTTONDOWN:
             if (g_app->calibrating) g_app->cancelCalibration();
+            else if (g_app->adjustingCorners) g_app->toggleAdjustMode();
             return 0;
 
         case WM_KEYDOWN:
-            if (wp == VK_ESCAPE && g_app->calibrating) g_app->cancelCalibration();
+            if (wp == VK_ESCAPE) {
+                if (g_app->calibrating) g_app->cancelCalibration();
+                else if (g_app->adjustingCorners) g_app->toggleAdjustMode();
+            }
             return 0;
 
         case WM_TIMER:
             if (wp == TIMER_SCAN_ID) g_app->onScanTick();
+            else if (wp == TIMER_TRACK_ID) g_app->syncCornersFromTargetWindow(false);
             return 0;
 
         case WM_DESTROY:
@@ -1161,10 +1675,50 @@ LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     return 0;
                 }
             }
-            // Click anywhere on header bar (y < 36) to drag window
-            if (y < 36.0f) {
+            if (y < 40.0f) {
                 ReleaseCapture();
                 SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            }
+            return 0;
+        }
+
+        case WM_RBUTTONDOWN: {
+            // Right-click a Seal inside the Mini-Board to toggle Spectator decoy status
+            const float x = static_cast<float>(static_cast<short>(LOWORD(lp)));
+            const float y = static_cast<float>(static_cast<short>(HIWORD(lp)));
+            const auto& mr = g_app->miniBoardRect;
+            if (mr.Contains(x, y)) {
+                const float cellSz = mr.Width / 11.0f;
+                const bool enemyFlip = (g_app->povMode == 2);
+                const float vx = (x - mr.X) / cellSz;
+                const float vy = (y - mr.Y) / cellSz;
+                for (int i = 0; i < g_app->curState.sealCount; ++i) {
+                    const auto& se = g_app->curState.sealList[i];
+                    if (!se.active()) continue;
+                    const auto sh = se.getShape();
+                    if (sh == fog::SealShape::GIANT_H || sh == fog::SealShape::GIANT_V) continue;
+                    const bool horiz = (sh == fog::SealShape::SEAL_H || sh == fog::SealShape::DECOY_H);
+                    float cx = 0, cy = 0;
+                    if (horiz) {
+                        const int vr = enemyFlip ? (9 - se.r) : se.r;
+                        const int vc = enemyFlip ? (9 - se.c) : se.c;
+                        cx = vc + 1.0f;
+                        cy = vr + 1.0f;
+                    } else {
+                        const int vr = enemyFlip ? (9 - se.r) : se.r;
+                        const int vc = enemyFlip ? (9 - se.c) : se.c;
+                        cx = vc + 1.0f;
+                        cy = vr + 1.0f;
+                    }
+                    if (std::hypot(vx - cx, vy - cy) <= 1.2f) {
+                        DecoyKey dk{se.r, se.c, horiz};
+                        auto it = std::find(g_app->decoySeals.begin(), g_app->decoySeals.end(), dk);
+                        if (it != g_app->decoySeals.end()) g_app->decoySeals.erase(it);
+                        else g_app->decoySeals.push_back(dk);
+                        g_app->applyOverridesAndReevaluate();
+                        break;
+                    }
+                }
             }
             return 0;
         }
@@ -1215,11 +1769,17 @@ inline int runInteractiveOverlay() {
     SetWindowDisplayAffinity(app.overlayHwnd, WDA_EXCLUDEFROMCAPTURE);
     ShowWindow(app.overlayHwnd, SW_SHOWNA);
 
+    // Spawn Control Panel cleanly on the RIGHT side of the work area (never blocking top-left sidebars)
+    RECT workArea{0, 0, app.screenW, app.screenH};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
+    const int panelX = std::max<int>(workArea.left + 20, workArea.right - OverlayApp::PANEL_W - 24);
+    const int panelY = std::max<int>(workArea.top + 20, workArea.top + ((workArea.bottom - workArea.top - OverlayApp::PANEL_H) / 2));
+
     app.panelHwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         wcPanel.lpszClassName, L"Fog Labyrinth Control Panel",
         WS_POPUP | WS_VISIBLE,
-        24, 40, OverlayApp::PANEL_W, OverlayApp::PANEL_H,
+        panelX, panelY, OverlayApp::PANEL_W, OverlayApp::PANEL_H,
         nullptr, nullptr, hInst, nullptr
     );
     if (!app.panelHwnd) return 1;
@@ -1235,6 +1795,7 @@ inline int runInteractiveOverlay() {
     RegisterHotKey(app.overlayHwnd, HK_EXIT, MOD_NOREPEAT, VK_F10);
 
     SetTimer(app.overlayHwnd, TIMER_SCAN_ID, 150, nullptr);
+    SetTimer(app.overlayHwnd, TIMER_TRACK_ID, 60, nullptr);
     app.refreshWindows();
 
     MSG msg;
@@ -1244,6 +1805,7 @@ inline int runInteractiveOverlay() {
     }
 
     KillTimer(app.overlayHwnd, TIMER_SCAN_ID);
+    KillTimer(app.overlayHwnd, TIMER_TRACK_ID);
     for (int id = HK_CALIBRATE; id <= HK_EXIT; ++id) UnregisterHotKey(app.overlayHwnd, id);
     app.engine.stop();
     g_app = nullptr;
@@ -1261,10 +1823,14 @@ int main(int argc, char** argv) {
         if (arg1 == "--test-image" && argc >= 4) {
             return fog_overlay::runImageTest(argv[2], argv[3]);
         }
+        if (arg1 == "--render-panel-preview" && argc >= 3) {
+            return fog_overlay::runPanelPreviewTest(argv[2]);
+        }
         std::cerr << "Usage:\n"
                   << "  fog_overlay.exe\n"
                   << "  fog_overlay.exe --test-homography\n"
-                  << "  fog_overlay.exe --test-image <path> <x0,y0,x1,y1,x2,y2,x3,y3>\n";
+                  << "  fog_overlay.exe --test-image <path> <x0,y0,x1,y1,x2,y2,x3,y3>\n"
+                  << "  fog_overlay.exe --render-panel-preview <out.png>\n";
         return 1;
     }
 

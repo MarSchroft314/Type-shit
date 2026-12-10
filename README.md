@@ -1,6 +1,6 @@
-# Fog Labyrinth Engine v2
+# Fog Labyrinth Engine v3
 
-A standalone, Stockfish-style **C++20 multi-core analysis engine** and live browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways), located in [`fog-labyrinth-engine/`](./fog-labyrinth-engine).
+A standalone, Stockfish-style **C++20 multi-core analysis engine** and live **Win32/GDI+ overlay + Control Panel** (plus local browser mirror board) for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways), located in [`fog-labyrinth-engine/`](./fog-labyrinth-engine).
 
 > **Note:** Intended for post-match analysis, pathway trap study, and offline sparring/practice.
 
@@ -23,15 +23,15 @@ A standalone, Stockfish-style **C++20 multi-core analysis engine** and live brow
 
 ## Engine Architecture & Verified Benchmark
 
-- **Native C++20 Search Core** (`engine/engine.exe`):
+- **Native C++20 Search Core** (`engine/engine.exe` & embedded in `overlay/fog_overlay.exe`):
   - **Iterative Deepening** + **Aspiration Windows**
-  - **Principal Variation Search (PVS)** + **Late Move Reductions (LMR)** + tactical extensions
+  - **Principal Variation Search (PVS)** + **Reverse Futility Pruning** + **Razoring** + **Null-Move Pruning** + **History-Weighted LMR** + tactical extensions
   - **Lazy SMP Multi-Threading** sharing a **64 MB lock-free XOR-keyed incremental Zobrist Transposition Table**
   - **Fast-path Wall Legality**: O(1) overlap/cross check + touch-count cycle check
   - **Multi-PV (`1-PV` or `3-PV`)** & **Pondering** during the rival's turn
 - **Verified Benchmark (8 Threads, 3.5s, Opening `11×11` Position)**:
-  - **Multi-PV 3**: **Depth 6**, `3,243,008` nodes in `3,506 ms` (**924,988 nodes/sec**)
-  - **Multi-PV 1**: **Depth 6**, `3,148,800` nodes in `3,517 ms` (**895,308 nodes/sec**)
+  - **Multi-PV 3**: **Depth 8**, `4,456,448` nodes in `3,512 ms` (**1,268,920 nodes/sec**)
+  - **Multi-PV 1**: **Depth 10**, `5,439,488` nodes in `3,507 ms` (**1,551,037 nodes/sec**)
 - **Zero-Dependency Local Bridge & Dark UI**:
   - Node.js HTTP + SSE server (`server/server.mjs`) streaming live engine updates to `ui/` (`http://127.0.0.1:8765`)
 
@@ -67,16 +67,16 @@ All 12 Duel-legal Pathways (once per match, uses the player's turn) are modeled 
 ### Launch Live Native Overlay (Recommended — Zero Manual Clicking)
 
 `overlay/fog_overlay.exe` is a standalone dual-window Windows app (`Win32` + `GDI+`) with the C++20 engine embedded in-process:
-- **Draggable Control Panel (`380×700`)**: Clickable buttons, **`POV: Auto | Your POV | Enemy POV`** toggle, live detected **`11×11` Mini-Board** (flips 180° in Enemy POV), horizontal Eval Bar, `#1 Best Move`, Top 3 PV lines, Pathway cyclers, and Think-Time presets (`1.5s` / `3.5s` / `5.0s`).
-- **Click-Through Board Overlay**: Projects the `#1` move arrow or tilted Seal bar directly on top of MuMu / `scrcpy` / Phone Link / recordings.
+- **Draggable Control Panel (`396×744`, spawns on right side of screen)**: Clickable buttons, **`POV: Auto | Your POV | Enemy POV`**, live **`11×11` Mini-Board with Spirit Vision paths** (flips 180° in Enemy POV), horizontal Eval Bar, `#1 Best Move` with `LOCKED`/`THINKING` progress bar, Top 3 PV lines, Pathway & Power/Law overrides (`My Pwr`, `Opp Pwr`, `Law`), Right-Click Seal decoy toggle, and `#2 Arrow` toggle.
+- **Window-Locked Board Overlay**: Automatically tracks the target window (`MuMu`, `scrcpy`, `Phone Link`, etc.) if moved/resized/minimized, lets you fine-tune corners live with **`Adjust`**, and projects **`#1` (Cyan/Crimson) + `#2` (Violet)** move arrows & tilted Seal bars directly onto the 3D board.
 
 ```powershell
 cd fog-labyrinth-engine
 .\start_overlay.ps1
 ```
 
-1. Click **`Calibrate 4 Corners (F9)`** (or press **`F9`**) and click the **4 outer corners** of the `11×11` tile grid (`Top-Left → Top-Right → Bottom-Right → Bottom-Left`, right inside the dark outer rim). Saved automatically to `calibration.json`.
-2. Click **`Grid`** (or press **`F4`**) anytime to confirm the cyan grid lines sit cleanly on the grooves and the rings lock onto both pawns.
+1. Click **`Calibrate 4 Corners (F9)`** (or press **`F9`**) and click the **4 outer corners** of the `11×11` tile grid (`Top-Left → Top-Right → Bottom-Right → Bottom-Left`, right inside the dark outer rim).
+2. Click **`Adjust`** anytime to drag any corner handle 1–2 pixels live while viewing the `11×11` cyan grid.
 3. Switch between **`POV: Auto`**, **`Your POV`**, and **`Enemy POV`** (180° Mini-Board flip + Rival's best move/threat in Crimson).
 
 #### Overlay Hotkeys (Optional Global Shortcuts)

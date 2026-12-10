@@ -225,7 +225,7 @@ private:
     }
 
     int alphaBeta(WorkerContext& ctx, GameState st, uint64_t key, int depth, int ply,
-                  int alpha, int beta, PVList& pvOut) {
+                  int alpha, int beta, PVList& pvOut, bool allowNull = true) {
         pvOut.count = 0;
         ctx.localNodes += 1;
         if (checkTimeOrStop(ctx, stopFlag_, totalNodes_)) return 0;
@@ -244,6 +244,35 @@ private:
             if (ttRes.bound == TT_EXACT) return ttRes.score;
             if (ttRes.bound == TT_LOWER && ttRes.score >= beta) return ttRes.score;
             if (ttRes.bound == TT_UPPER && ttRes.score <= alpha) return ttRes.score;
+        }
+
+        // Pruning on non-PV interior nodes
+        if (!isPV && ply > 0 && std::abs(beta) < WIN_SCORE - 256) {
+            const int staticEval = (depth <= 3) ? evaluate(st) : 0;
+
+            // Reverse Futility Pruning
+            if (depth <= 3 && staticEval - 135 * depth >= beta) {
+                return staticEval;
+            }
+            // Depth-1 Razoring
+            if (depth == 1 && std::abs(alpha) < WIN_SCORE - 256 && staticEval + 160 <= alpha) {
+                return staticEval;
+            }
+            // Safe Null-Move Pruning
+            if (allowNull && depth >= 3 &&
+                st.chainedTurns[st.sideToMove] == 0 &&
+                !st.vines[0].active && !st.vines[1].active &&
+                bfsDist(st, st.sideToMove) > 2 && bfsDist(st, st.sideToMove ^ 1) > 2) {
+                GameState nullSt = st;
+                nullSt.sideToMove ^= 1;
+                nullSt.hash ^= zobrist().sideToMove;
+                nullSt.plyCount += 1;
+                PVList nullPV;
+                const int nullScore = -alphaBeta(ctx, nullSt, nullSt.hash, depth - 3, ply + 1,
+                                                 -beta, -beta + 1, nullPV, false);
+                if (ctx.aborted) return 0;
+                if (nullScore >= beta) return beta;
+            }
         }
 
         Move moves[MAX_MOVES];
@@ -279,23 +308,26 @@ private:
             int score = 0;
 
             if (i == 0) {
-                score = -alphaBeta(ctx, child, childKey, newDepth, ply + 1, -beta, -alpha, childPV);
+                score = -alphaBeta(ctx, child, childKey, newDepth, ply + 1, -beta, -alpha, childPV, true);
             } else {
                 int reduction = 0;
                 if (depth >= 3 && i >= 4 && isSealMove(m) && ext == 0) {
-                    reduction = (i >= 14) ? 2 : 1;
+                    reduction = 1 + (depth >= 5 && i >= 10 ? 1 : 0) + (i >= 18 ? 1 : 0);
+                    if (ctx.history[static_cast<int>(moveKind(m))][moveSlot(m)] > 8000 && reduction > 1) {
+                        --reduction;
+                    }
                     if (newDepth - reduction < 1) reduction = std::max(0, newDepth - 1);
                 }
 
                 score = -alphaBeta(ctx, child, childKey, newDepth - reduction, ply + 1,
-                                   -(alpha + 1), -alpha, childPV);
+                                   -(alpha + 1), -alpha, childPV, true);
                 if (!ctx.aborted && reduction > 0 && score > alpha) {
                     score = -alphaBeta(ctx, child, childKey, newDepth, ply + 1,
-                                       -(alpha + 1), -alpha, childPV);
+                                       -(alpha + 1), -alpha, childPV, true);
                 }
                 if (!ctx.aborted && score > alpha && score < beta) {
                     score = -alphaBeta(ctx, child, childKey, newDepth, ply + 1,
-                                       -beta, -alpha, childPV);
+                                       -beta, -alpha, childPV, true);
                 }
             }
 
