@@ -205,7 +205,8 @@ inline SegColor classifyEdgeSegment(const PixelBuffer& buf, const Homography& H,
 }
 
 inline void groupLinearSegments(const SegColor segs[], int len, bool horizontal, int fixedIdx,
-                                std::vector<DetectedSeal>& out) {
+                                std::vector<DetectedSeal>& out,
+                                bool allowGiant0 = false, bool allowGiant1 = false) {
     int i = 0;
     while (i < len) {
         if (segs[i] != SegColor::GOLD && segs[i] != SegColor::CRIMSON) {
@@ -217,8 +218,9 @@ inline void groupLinearSegments(const SegColor segs[], int len, bool horizontal,
         while (j < len && segs[j] == col) ++j;
         const int run = j - i;
         const int owner = (col == SegColor::GOLD) ? 0 : 1;
+        const bool allowGiant = (owner == 0) ? allowGiant0 : allowGiant1;
 
-        if (run == 4) {
+        if (run == 4 && allowGiant) {
             DetectedSeal ds{};
             ds.shape = horizontal ? fog::SealShape::GIANT_H : fog::SealShape::GIANT_V;
             ds.r = horizontal ? fixedIdx : i;
@@ -240,7 +242,8 @@ inline void groupLinearSegments(const SegColor segs[], int len, bool horizontal,
 }
 
 inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H,
-                                     int prevP0R, int prevP0C, int prevP1R, int prevP1C) {
+                                     int prevP0R, int prevP0C, int prevP1R, int prevP1C,
+                                     bool allowGiant0 = false, bool allowGiant1 = false) {
     const auto t0 = std::chrono::steady_clock::now();
     BoardObservation obs{};
     if (!H.valid || buf.width <= 0 || buf.height <= 0) return obs;
@@ -266,11 +269,11 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
             CellScore cs{r, c, 0, 0, 0, 0, 0, 0, 0, 0};
             int minLum = 255, maxLum = 0;
 
-            // 5x5 inner disc inside [c+0.26, c+0.74] x [r+0.26, r+0.74]
+            // 5x5 inner disc inside [c+0.30, c+0.70] x [r+0.30, r+0.70] to stay clear of raised Seal grooves
             for (int dy = 0; dy < 5; ++dy) {
-                const double v = r + 0.26 + dy * 0.12;
+                const double v = r + 0.30 + dy * 0.10;
                 for (int dx = 0; dx < 5; ++dx) {
-                    const double u = c + 0.26 + dx * 0.12;
+                    const double u = c + 0.30 + dx * 0.10;
                     const Pt2 pt = H.boardToScreen(u, v);
                     const RGB px = buf.sampleScreen(pt.x, pt.y);
                     const int lum = (int(px.r) + int(px.g) + int(px.b)) / 3;
@@ -285,8 +288,10 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
             }
             cs.innerContrast = maxLum - minLum;
 
-            // 16-point outer perimeter ring at radius 0.36 and 0.41
+            // 16-point outer perimeter ring at radius 0.36 and 0.41; track 4-quadrant coverage
+            // so a flat horizontal/vertical Seal along one tile edge cannot mimic a round pawn ring.
             static constexpr double PI2 = 6.283185307179586;
+            int goldMask = 0, crimMask = 0;
             for (int ri = 0; ri < 2; ++ri) {
                 const double rad = (ri == 0) ? 0.36 : 0.41;
                 for (int k = 0; k < 16; ++k) {
@@ -295,26 +300,38 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                     const double v = r + 0.5 + rad * std::sin(ang);
                     const Pt2 pt = H.boardToScreen(u, v);
                     const RGB px = buf.sampleScreen(pt.x, pt.y);
+                    const int quad = (k <= 1 || k == 15) ? 1 : (k <= 5) ? 2 : (k <= 9) ? 4 : 8;
                     const bool isGold = (px.r >= 145 && px.g >= 120 && (int(px.r) - int(px.b)) >= 32);
                     if (isGold) {
                         cs.ringGold += 1;
-                    } else if (px.r >= 88 && (int(px.r) - int(px.g)) >= 24 && (int(px.r) - int(px.b)) >= 10) {
+                        goldMask |= quad;
+                    } else if (px.r >= 82 && (int(px.r) - int(px.g)) >= 24 && (int(px.r) - int(px.b)) >= 10) {
                         cs.ringCrim += 1;
+                        crimMask |= quad;
                     }
                 }
             }
+            const int goldQuads = ((goldMask & 1) ? 1 : 0) + ((goldMask & 2) ? 1 : 0) +
+                                  ((goldMask & 4) ? 1 : 0) + ((goldMask & 8) ? 1 : 0);
+            const int crimQuads = ((crimMask & 1) ? 1 : 0) + ((crimMask & 2) ? 1 : 0) +
+                                  ((crimMask & 4) ? 1 : 0) + ((crimMask & 8) ? 1 : 0);
 
             const bool isCandidate =
-                (cs.innerDarkPts >= 2 && cs.innerContrast >= 85) ||
+                (cs.innerDarkPts >= 2 && cs.innerContrast >= 75) ||
                 (cs.cyanPts >= 4) ||
-                (cs.innerCrimPts >= 5);
+                (cs.innerCrimPts >= 5 && crimQuads >= 3);
 
             if (isCandidate) {
-                cs.p0Score = cs.ringGold * 10 + cs.cyanPts * 4 + cs.innerDarkPts * 2 + cs.innerContrast / 3 - cs.ringCrim * 4 +
+                const bool hasPawnBody = (cs.innerDarkPts >= 6 || cs.cyanPts >= 4);
+                const int effGoldQuads = (r == 0 && !hasPawnBody) ? 0 : goldQuads;
+                const int effCrimQuads = (r == fog::GRID_N - 1 && !hasPawnBody) ? 0 : crimQuads;
+                const int effRingGold = (effGoldQuads >= 3) ? cs.ringGold : (effGoldQuads > 0 ? cs.ringGold / 4 : 0);
+                const int effRingCrim = (effCrimQuads >= 3) ? cs.ringCrim : (effCrimQuads > 0 ? cs.ringCrim / 4 : 0);
+                const int penCrimForP0 = (r == fog::GRID_N - 1) ? 0 : effRingCrim * 4;
+                const int penGoldForP1 = (r == 0) ? 0 : effRingGold * 8;
+                cs.p0Score = effRingGold * 10 + effGoldQuads * 12 + cs.cyanPts * 4 + cs.innerDarkPts * 2 + cs.innerContrast / 3 - penCrimForP0 +
                              ((std::abs(r - prevP0R) + std::abs(c - prevP0C) <= 2) ? 4 : 0);
-                // Avoid counting Row 10's crimson floor tile color as a crimson pawn ring unless strong token contrast exists
-                const int effRingCrim = (r == fog::GRID_N - 1 && cs.innerContrast < 120 && cs.innerCrimPts < 4) ? 0 : cs.ringCrim;
-                cs.p1Score = effRingCrim * 12 + cs.innerCrimPts * 6 + cs.innerDarkPts * 4 + cs.innerContrast / 2 - cs.ringGold * 8 +
+                cs.p1Score = effRingCrim * 12 + effCrimQuads * 14 + cs.innerCrimPts * 6 + cs.innerDarkPts * 4 + cs.innerContrast / 2 - penGoldForP1 +
                              ((std::abs(r - prevP1R) + std::abs(c - prevP1C) <= 2) ? 4 : 0);
                 candidates.push_back(cs);
             }
@@ -370,7 +387,7 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
             obs.vineRow = r;
             obs.vineGap = nonGreenCol;
         } else {
-            groupLinearSegments(hSeg[r], 11, true, r, obs.seals);
+            groupLinearSegments(hSeg[r], 11, true, r, obs.seals, allowGiant0, allowGiant1);
         }
     }
 
@@ -379,7 +396,7 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
         for (int r = 0; r < 11; ++r) {
             vSeg[r] = classifyEdgeSegment(buf, H, false, r, c);
         }
-        groupLinearSegments(vSeg, 11, false, c, obs.seals);
+        groupLinearSegments(vSeg, 11, false, c, obs.seals, allowGiant0, allowGiant1);
     }
 
     // Check adjacent open tiles of P0 for bright gold step-hint ring (3x3 patch around center)

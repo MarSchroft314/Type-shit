@@ -90,7 +90,7 @@ public:
         numThreads = std::clamp(numThreads, 1, std::min(16, maxThreads));
         multipv = std::clamp(multipv, 1, 5);
 
-        const uint64_t budget = pondering ? 0ULL : static_cast<uint64_t>(std::max(50, movetimeMs));
+        const uint64_t budget = (pondering || movetimeMs <= 0) ? 0ULL : static_cast<uint64_t>(std::max(50, movetimeMs));
         const auto t0 = std::chrono::steady_clock::now();
 
         GameState rs = rootState;

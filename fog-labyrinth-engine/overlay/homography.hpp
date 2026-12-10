@@ -14,6 +14,19 @@ struct Pt2 {
     double y = 0.0;
 };
 
+inline void canonicalizeCorners(Pt2 c[4]) {
+    Pt2 p[4] = {c[0], c[1], c[2], c[3]};
+    std::sort(p, p + 4, [](const Pt2& a, const Pt2& b) {
+        return (a.y != b.y) ? (a.y < b.y) : (a.x < b.x);
+    });
+    if (p[0].x > p[1].x) std::swap(p[0], p[1]); // TL, TR
+    if (p[2].x > p[3].x) std::swap(p[2], p[3]); // BL, BR
+    c[0] = p[0]; // TL (0, 0)
+    c[1] = p[1]; // TR (11, 0)
+    c[2] = p[3]; // BR (11, 11)
+    c[3] = p[2]; // BL (0, 11)
+}
+
 struct Homography {
     // Maps normalized board coords (u, v) in [0, 11] x [0, 11] -> screen pixels (x, y)
     // x = (h[0]*u + h[1]*v + h[2]) / (h[6]*u + h[7]*v + 1)
@@ -24,13 +37,14 @@ struct Homography {
 
     bool fit(const Pt2 c[4]) {
         for (int i = 0; i < 4; ++i) corners[i] = c[i];
+        canonicalizeCorners(corners);
         static constexpr double U[4] = {0.0, 11.0, 11.0, 0.0};
         static constexpr double V[4] = {0.0, 0.0, 11.0, 11.0};
 
         double A[8][9]{};
         for (int i = 0; i < 4; ++i) {
             const double u = U[i], v = V[i];
-            const double x = c[i].x, y = c[i].y;
+            const double x = corners[i].x, y = corners[i].y;
 
             // Row 2*i
             A[2 * i][0] = u;
@@ -193,10 +207,12 @@ inline bool loadCalibration(const std::string& path, Pt2 corners[4],
     };
 
     if (!parseQuad("corners", corners)) return false;
+    canonicalizeCorners(corners);
 
     if (outHasRel && outRelCorners) {
         bool relFlag = (txt.find("\"hasRel\": true") != std::string::npos);
         *outHasRel = relFlag && parseQuad("relCorners", outRelCorners);
+        if (*outHasRel) canonicalizeCorners(outRelCorners);
     }
     return true;
 }

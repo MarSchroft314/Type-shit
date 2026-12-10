@@ -54,7 +54,7 @@ enum BtnId {
     BTN_PWR_USED_0 = 10,
     BTN_PWR_USED_1 = 11,
     BTN_LAW_CYCLE = 12,
-    BTN_TIME_1500 = 13,
+    BTN_TIME_INF = 13,
     BTN_TIME_3500 = 14,
     BTN_TIME_5000 = 15,
     BTN_TOGGLE_2ND = 16,
@@ -259,25 +259,40 @@ inline fog::GameState buildStateFromObservation(const BoardObservation& obs,
     };
 
     int twoTileCount[2] = {0, 0};
-    for (const auto& ds : obs.seals) {
-        if (st.sealCount >= fog::MAX_SEALS_LIST) break;
-        fog::SealEntry se{};
-        fog::SealShape sh = ds.shape;
-        if ((sh == fog::SealShape::SEAL_H || sh == fog::SealShape::SEAL_V) && isDecoyMarked(sh, ds.r, ds.c)) {
+    auto pushSeal = [&](fog::SealShape sh, int r, int c, int owner) {
+        if (st.sealCount >= fog::MAX_SEALS_LIST) return;
+        if ((sh == fog::SealShape::SEAL_H || sh == fog::SealShape::SEAL_V) && isDecoyMarked(sh, r, c)) {
             sh = (sh == fog::SealShape::SEAL_H) ? fog::SealShape::DECOY_H : fog::SealShape::DECOY_V;
         }
+        fog::SealEntry se{};
         se.shape = static_cast<uint8_t>(sh);
-        se.r = static_cast<uint8_t>(ds.r);
-        se.c = static_cast<uint8_t>(ds.c);
+        se.r = static_cast<uint8_t>(r);
+        se.c = static_cast<uint8_t>(c);
         se.setActive(true);
-        se.setOwner(ds.owner);
+        se.setOwner(owner);
         st.sealList[st.sealCount++] = se;
         if (se.isTwoTile()) {
-            twoTileCount[ds.owner & 1] += 1;
+            twoTileCount[owner & 1] += 1;
         } else if (!se.isDecoy()) {
-            if (st.pathway[ds.owner & 1] == static_cast<uint8_t>(fog::Pathway::GIANT)) {
-                st.powerUsed[ds.owner & 1] = 1;
+            if (st.pathway[owner & 1] == static_cast<uint8_t>(fog::Pathway::GIANT)) {
+                st.powerUsed[owner & 1] = 1;
             }
+        }
+    };
+
+    for (const auto& ds : obs.seals) {
+        const int owner = ds.owner & 1;
+        if ((ds.shape == fog::SealShape::GIANT_H || ds.shape == fog::SealShape::GIANT_V) &&
+            st.pathway[owner] != static_cast<uint8_t>(fog::Pathway::GIANT)) {
+            if (ds.shape == fog::SealShape::GIANT_H) {
+                pushSeal(fog::SealShape::SEAL_H, ds.r, ds.c, owner);
+                pushSeal(fog::SealShape::SEAL_H, ds.r, ds.c + 2, owner);
+            } else {
+                pushSeal(fog::SealShape::SEAL_V, ds.r, ds.c, owner);
+                pushSeal(fog::SealShape::SEAL_V, ds.r + 2, ds.c, owner);
+            }
+        } else {
+            pushSeal(ds.shape, ds.r, ds.c, owner);
         }
     }
 
@@ -332,9 +347,18 @@ inline int runHomographyTest() {
         double err = std::hypot(p.x - src[i].x, p.y - src[i].y);
         maxErr = std::max(maxErr, err);
     }
+    // Verify counter-clockwise click order (TL -> BL -> BR -> TR) auto-canonicalizes cleanly
+    Pt2 ccw[4] = {src[0], src[3], src[2], src[1]};
+    Homography Hccw;
+    if (!Hccw.fit(ccw)) return 1;
+    for (int i = 0; i < 4; ++i) {
+        Pt2 p = Hccw.boardToScreen(U[i], V[i]);
+        double err = std::hypot(p.x - src[i].x, p.y - src[i].y);
+        maxErr = std::max(maxErr, err);
+    }
     std::cout << "{\"type\":\"homography_test\",\"maxErrorPx\":" << maxErr << "}\n";
     if (maxErr > 1e-4) return 1;
-    std::cerr << "[PASS] Homography round-trip error < 1e-4 px (" << maxErr << ")\n";
+    std::cerr << "[PASS] Homography + corner canonicalization round-trip error < 1e-4 px (" << maxErr << ")\n";
     return 0;
 }
 
@@ -441,8 +465,8 @@ struct OverlayApp {
     bool paused = false;
     bool showDebugGrid = false;
     bool showSecondArrow = true;
-    int povMode = 0; // 0 = Auto, 1 = Your POV, 2 = Enemy POV
-    int thinkMs = 3500;
+    int povMode = 1; // 0 = Auto, 1 = Your POV, 2 = Enemy POV
+    int thinkMs = 0; // 0 = Live (Continuous), 3500, 5000
     int p0PathIdx = 0;
     int p1PathIdx = 0;
     bool manualPowerUsed[2] = {false, false};
@@ -475,6 +499,9 @@ struct OverlayApp {
         std::string p0Str = "DOOR", p1Str = "DOOR";
         if (loadCalibration(calibPath, calibCorners, p0Str, p1Str, &targetTitle, relCorners, &hasRel)) {
             calibrated = H.fit(calibCorners);
+            if (calibrated) {
+                for (int i = 0; i < 4; ++i) calibCorners[i] = H.corners[i];
+            }
             auto findIdx = [](const std::string& s) -> int {
                 fog::Pathway pw = fog::parsePathway(s);
                 for (size_t i = 0; i < DUEL_PATHWAYS.size(); ++i) {
@@ -624,6 +651,8 @@ struct OverlayApp {
         if (adjustingCorners) {
             SetForegroundWindow(overlayHwnd);
         } else {
+            H.fit(calibCorners);
+            for (int i = 0; i < 4; ++i) calibCorners[i] = H.corners[i];
             computeRelativeFromTarget();
             saveCurrentCalib();
             lastCommittedSig.clear();
@@ -652,6 +681,9 @@ struct OverlayApp {
         if (calibStep >= 4) {
             calibrating = false;
             calibrated = H.fit(calibCorners);
+            if (calibrated) {
+                for (int i = 0; i < 4; ++i) calibCorners[i] = H.corners[i];
+            }
             setOverlayClickThrough(true);
             if (calibrated) {
                 computeRelativeFromTarget();
@@ -687,6 +719,8 @@ struct OverlayApp {
         const uint64_t reqId = ++activeReqId;
         {
             std::lock_guard<std::mutex> lk(infoMtx);
+            latestInfo = fog::SearchInfo{};
+            hasInfo = false;
             searchComplete = false;
             searchPondering = isPonder;
             searchStartTp = std::chrono::steady_clock::now();
@@ -694,6 +728,7 @@ struct OverlayApp {
 
         engine.startSearch(st, thinkMs, 3, 8, isPonder,
             [this, reqId, stm, isPonder](const fog::SearchInfo& info, bool isFinal) {
+                if (info.depth < 4 && !isFinal) return;
                 {
                     std::lock_guard<std::mutex> lk(infoMtx);
                     if (reqId != activeReqId) return;
@@ -738,7 +773,10 @@ struct OverlayApp {
         const auto t1 = std::chrono::steady_clock::now();
         lastCaptureMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        BoardObservation obs = analyzeBoard(buf, H, curState.pR[0], curState.pC[0], curState.pR[1], curState.pC[1]);
+        BoardObservation obs = analyzeBoard(
+            buf, H, curState.pR[0], curState.pC[0], curState.pR[1], curState.pC[1],
+            DUEL_PATHWAYS[p0PathIdx] == fog::Pathway::GIANT,
+            DUEL_PATHWAYS[p1PathIdx] == fog::Pathway::GIANT);
         if (!obs.valid) return;
 
         const std::string sig = observationSignature(obs);
@@ -749,7 +787,7 @@ struct OverlayApp {
             stableCount = 1;
         }
 
-        if (stableCount >= 2 && sig != lastCommittedSig) {
+        if (stableCount >= 3 && sig != lastCommittedSig) {
             fog::GameState nextSt = buildStateFromObservation(
                 obs, curState, DUEL_PATHWAYS[p0PathIdx], DUEL_PATHWAYS[p1PathIdx],
                 decoySeals, manualLawOnRival, manualPowerUsed[0], manualPowerUsed[1]);
@@ -760,8 +798,14 @@ struct OverlayApp {
                 triggerSearch();
                 refreshWindows();
             }
+        } else if (povMode == 0 && stableCount >= 3 && sig == lastCommittedSig &&
+                   obs.goldStepHintsDetected && curState.sideToMove == 1) {
+            curState.sideToMove = 0;
+            stableObs = obs;
+            triggerSearch();
+            refreshWindows();
         } else {
-            // Repaint smoothly while search progress bar advances
+            // Repaint smoothly while search deepens / progress bar advances
             if (!searchComplete && panelHwnd) InvalidateRect(panelHwnd, nullptr, FALSE);
         }
     }
@@ -830,8 +874,8 @@ struct OverlayApp {
                 triggerSearch();
                 refreshWindows();
                 break;
-            case BTN_TIME_1500:
-                thinkMs = 1500;
+            case BTN_TIME_INF:
+                thinkMs = 0;
                 triggerSearch();
                 refreshWindows();
                 break;
@@ -965,7 +1009,7 @@ struct OverlayApp {
                 Gdiplus::SolidBrush txtBr(Gdiplus::Color(255, 254, 240, 138));
                 Gdiplus::SolidBrush subBr(Gdiplus::Color(255, 190, 195, 215));
                 drawTextClipped(g, PROMPTS[calibStep], font, Gdiplus::RectF(bx + 18, 26, 644, 24), txtBr);
-                drawTextClipped(g, L"Click outer edge of corner tile (inside dark rim) - Right-Click or Esc to cancel",
+                drawTextClipped(g, L"Click any 4 outer corners (auto-sorted clockwise) - Right-Click or Esc to cancel",
                                 sub, Gdiplus::RectF(bx + 18, 52, 644, 20), subBr);
 
                 Gdiplus::Pen linePen(Gdiplus::Color(220, 16, 185, 129), 2.0f);
@@ -1376,10 +1420,12 @@ struct OverlayApp {
         Gdiplus::Font fTag(L"Segoe UI", 10.5f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
         Gdiplus::Font fBest(L"Segoe UI", 20.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
 
-        const std::wstring tagStr = (stmCopy == 1) ? L"#1 ENEMY BEST MOVE (THREAT)" : L"#1 BEST MOVE (YOUR TURN)";
+        const std::wstring tagStr = (stmCopy == 1)
+            ? (povMode == 2 ? L"#1 ENEMY BEST MOVE (THREAT)" : L"#1 RIVAL MOVE (WAITING TURN)")
+            : L"#1 BEST MOVE (YOUR TURN)";
         drawTextClipped(g, tagStr, fTag, Gdiplus::RectF(24, 416, 240, 16), stmCopy == 1 ? cCrim : cGold);
 
-        // Search status pill (LOCKED / THINKING / PONDER)
+        // Search status pill (LIVE / LOCKED / THINKING / PONDER)
         std::wstring sPill = L"IDLE";
         Gdiplus::Color pillBg(255, 42, 44, 62), pillFg(255, 160, 164, 190);
         double prog = 0.0;
@@ -1395,11 +1441,18 @@ struct OverlayApp {
                 pillFg = Gdiplus::Color(255, 110, 231, 183);
                 prog = 1.0;
             } else if (activeReqId > 0) {
-                sPill = L"THINKING";
-                pillBg = Gdiplus::Color(255, 86, 62, 16);
-                pillFg = Gdiplus::Color(255, 253, 224, 71);
-                auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startCopy).count();
-                prog = std::clamp(ms / std::max(1, thinkMs), 0.05, 0.98);
+                if (thinkMs <= 0) {
+                    sPill = L"LIVE";
+                    pillBg = Gdiplus::Color(255, 14, 78, 98);
+                    pillFg = Gdiplus::Color(255, 103, 232, 249);
+                    prog = okInfo ? std::clamp(infoCopy.depth / 12.0, 0.15, 0.96) : 0.12;
+                } else {
+                    sPill = L"THINKING";
+                    pillBg = Gdiplus::Color(255, 86, 62, 16);
+                    pillFg = Gdiplus::Color(255, 253, 224, 71);
+                    auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - startCopy).count();
+                    prog = std::clamp(ms / std::max(1, thinkMs), 0.05, 0.98);
+                }
             }
         }
         fillRoundRect(g, Gdiplus::RectF(PANEL_W - 94, 415, 70, 18), 4.0f, pillBg);
@@ -1436,12 +1489,20 @@ struct OverlayApp {
 
             if (okInfo && i < static_cast<int>(infoCopy.lines.size())) {
                 const auto& l = infoCopy.lines[i];
-                const int lp0 = (stmCopy == 0) ? l.score : -l.score;
-                const double lev = (enemyFlip ? -lp0 : lp0) / 100.0;
-                wchar_t evBuf[24];
-                std::swprintf(evBuf, 24, L"%+.2f", lev);
+                std::wstring evStr;
+                if (l.isWinScore) {
+                    const int lp0Win = (stmCopy == 0) ? l.winInMoves : -l.winInMoves;
+                    const int w = enemyFlip ? -lp0Win : lp0Win;
+                    evStr = (w > 0 ? L"Win " : L"Loss ") + std::to_wstring(std::abs(w));
+                } else {
+                    const int lp0 = (stmCopy == 0) ? l.score : -l.score;
+                    const double lev = (enemyFlip ? -lp0 : lp0) / 100.0;
+                    wchar_t evBuf[24];
+                    std::swprintf(evBuf, 24, L"%+.2f", lev);
+                    evStr = evBuf;
+                }
                 std::wostringstream pvTxt;
-                pvTxt << L"#" << (i + 1) << L" [" << evBuf << L"] ";
+                pvTxt << L"#" << (i + 1) << L" [" << evStr << L"] ";
                 for (size_t k = 0; k < l.pvLabels.size() && k < 3; ++k) {
                     if (k) pvTxt << L" -> ";
                     pvTxt << utf8ToWide(l.pvLabels[k]);
@@ -1463,7 +1524,7 @@ struct OverlayApp {
         addBtn(262, 620, 120, 26, lawTxt, BTN_LAW_CYCLE, manualLawOnRival > 0);
 
         // Think-Time + 2nd Arrow (654..680)
-        addBtn(14, 654, 82, 25, L"1.5s Fast", BTN_TIME_1500, thinkMs == 1500);
+        addBtn(14, 654, 82, 25, L"Live (Inf)", BTN_TIME_INF, thinkMs == 0);
         addBtn(102, 654, 86, 25, L"3.5s Deep", BTN_TIME_3500, thinkMs == 3500);
         addBtn(194, 654, 82, 25, L"5.0s Max", BTN_TIME_5000, thinkMs == 5000);
         addBtn(282, 654, 100, 25, showSecondArrow ? L"#2 Arrow: ON" : L"#2 Arrow: OFF", BTN_TOGGLE_2ND, showSecondArrow);

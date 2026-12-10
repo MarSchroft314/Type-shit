@@ -14,10 +14,11 @@ Standalone dual-window app (spawns cleanly on the right side of your screen; loc
 .\start_overlay.ps1
 ```
 
-- **Click `Calibrate 4 Corners (F9)`** (or press **`F9`**): Click the 4 outer corners of the `11×11` tile grid (`TL → TR → BR → BL`, auto-saved to `calibration.json`; `Right-Click` or `Esc` to cancel)
+- **Click `Calibrate 4 Corners (F9)`** (or press **`F9`**): Click the 4 outer corners of the `11×11` tile grid in **any order** (auto-canonicalized clockwise `TL → TR → BR → BL` and saved to `calibration.json`; `Right-Click` or `Esc` to cancel)
 - **`Adjust`**: Drag any of the 4 corner handles 1–2px live over the `11×11` grid
+- **Stockfish-Style `Your POV` + `Live (Inf)` Defaults**: Starts in **`Your POV`** with continuous **`Live (Inf)`** iterative deepening (or switch to **`3.5s Deep`** / **`5.0s Max`**), `depth >= 4` arrow stabilization (no shallow move jumping), `Win N`/`Loss N` Top-3 PV lines, and 4-quadrant pawn detection immune to Seal bleed and Row-10 step-hint rings
 - **`POV: Auto | Your POV | Enemy POV`**: Flip the live Spirit-Vision Mini-Board 180° and inspect either Your best move or Enemy's best counter/threat
-- **Power / Law / Decoy Overrides**: Click `My Pwr`, `Opp Pwr`, or `Law` on the panel, or right-click any Seal on the Mini-Board to mark a `Spectator` decoy
+- **Power / Law / Decoy Overrides**: Click `My Pwr`, `Opp Pwr`, or `Law` on the panel, Right-click any Seal on the Mini-Board to mark a `Spectator` decoy, and automatic 2-tile vs. Giant 4-tile Seal parsing based on active Pathways
 - **`#2 Arrow: ON/OFF`**, **`Grid` (`F4`)**, **`Analyze` (`F6`)**, **`Pause` (`F8`)**, **`Reset` (`F5`)**, **`Exit` (`F10`)**
 
 Rebuild from source with `.\build_overlay.ps1`.
