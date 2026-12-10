@@ -64,7 +64,37 @@ All 12 Duel-legal Pathways (once per match, uses the player's turn) are modeled 
 - **Node.js** (to run the local HTTP + SSE server)
 - **MSYS2 MinGW `g++` (C++20)** *(only needed if rebuilding `engine/engine.exe` from source)*
 
-### Launch
+### Launch Live Native Overlay (Recommended — Zero Manual Clicking)
+
+`overlay/fog_overlay.exe` is a standalone, click-through transparent Windows overlay (`Win32` + `GDI+`) with the C++20 engine embedded directly in-process:
+
+```powershell
+cd fog-labyrinth-engine
+.\start_overlay.ps1
+```
+
+1. Press **`F9`** and click the **4 outer corners** of the `11×11` tile grid (`Top-Left → Top-Right → Bottom-Right → Bottom-Left`). Saved automatically to `calibration.json`.
+2. Press **`F4`** anytime to toggle the **Debug Grid** and confirm your 4 corners align cleanly with the grooves.
+3. Play normally on your PC mirror (`scrcpy`, MuMu, LDPlayer, Phone Link, or a recording) — vision scans the board in **< 1 ms**, projects the `#1` move arrow or Seal directly onto the tilted board, and displays Top 3 lines in the top-left HUD.
+
+#### Overlay Hotkeys (Global, Never Steals Focus)
+- **`F9`**: Calibrate 4 board corners (`Esc` to cancel)
+- **`F8`**: Pause / Resume live scanning & overlay
+- **`F7`** / **`Shift+F7`**: Cycle Your Pathway / Rival Pathway
+- **`F6`** / **`Shift+F6`**: Force 3.5s Analysis / Enemy Threat Check
+- **`F5`**: Reset match state
+- **`F4`**: Toggle warped `11×11` Debug Grid
+- **`F10`**: Exit overlay
+
+To rebuild `fog_overlay.exe` from source:
+
+```powershell
+.\build_overlay.ps1
+```
+
+---
+
+### Launch Browser Mirror Board (v2 Web UI)
 
 ```powershell
 cd fog-labyrinth-engine
