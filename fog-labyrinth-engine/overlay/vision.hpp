@@ -248,45 +248,74 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
     struct CellScore {
         int r = 0, c = 0;
         int cyanPts = 0;
-        int goldPts = 0;
-        int crimPts = 0;
+        int innerDarkPts = 0;
+        int innerCrimPts = 0;
+        int ringGold = 0;
+        int ringCrim = 0;
+        int innerContrast = 0;
         int p0Score = -1;
         int p1Score = -1;
     };
 
     CellScore bestP0{}, bestP1{};
     std::vector<CellScore> candidates;
-    candidates.reserve(16);
+    candidates.reserve(24);
 
     for (int r = 0; r < fog::GRID_N; ++r) {
         for (int c = 0; c < fog::GRID_N; ++c) {
-            CellScore cs{r, c, 0, 0, 0, 0, 0};
-            // 5x5 grid inside cell [c+0.18, c+0.82] x [r+0.18, r+0.82]
+            CellScore cs{r, c, 0, 0, 0, 0, 0, 0, 0, 0};
+            int minLum = 255, maxLum = 0;
+
+            // 5x5 inner disc inside [c+0.26, c+0.74] x [r+0.26, r+0.74]
             for (int dy = 0; dy < 5; ++dy) {
-                const double v = r + 0.20 + dy * 0.15;
+                const double v = r + 0.26 + dy * 0.12;
                 for (int dx = 0; dx < 5; ++dx) {
-                    const double u = c + 0.20 + dx * 0.15;
+                    const double u = c + 0.26 + dx * 0.12;
                     const Pt2 pt = H.boardToScreen(u, v);
                     const RGB px = buf.sampleScreen(pt.x, pt.y);
-                    // Avatar center bright cyan/white
-                    if (px.b >= 150 && px.g >= 135) {
-                        cs.cyanPts += 1;
-                    }
-                    // Gold outer ring
-                    if (px.r >= 160 && px.g >= 135 && (int(px.r) - int(px.b)) >= 32) {
-                        cs.goldPts += 1;
-                    }
-                    // Crimson outer ring or solid crimson token
-                    if (px.r >= 130 && (int(px.r) - int(px.g)) >= 40 && (int(px.r) - int(px.b)) >= 35) {
-                        cs.crimPts += 1;
+                    const int lum = (int(px.r) + int(px.g) + int(px.b)) / 3;
+                    minLum = std::min(minLum, lum);
+                    maxLum = std::max(maxLum, lum);
+                    if (lum < 48) cs.innerDarkPts += 1;
+                    if (px.b >= 145 && px.g >= 135) cs.cyanPts += 1;
+                    if (px.r >= 135 && (int(px.r) - int(px.g)) >= 55 && (int(px.r) - int(px.b)) >= 65) {
+                        cs.innerCrimPts += 1;
                     }
                 }
             }
-            if (cs.cyanPts >= 1 || cs.crimPts >= 5) {
-                cs.p0Score = cs.cyanPts * 4 + cs.goldPts * 5 - cs.crimPts * 2 +
-                             ((std::abs(r - prevP0R) + std::abs(c - prevP0C) <= 2) ? 3 : 0);
-                cs.p1Score = cs.cyanPts * 4 + cs.crimPts * 4 - cs.goldPts * 4 +
-                             ((std::abs(r - prevP1R) + std::abs(c - prevP1C) <= 2) ? 3 : 0);
+            cs.innerContrast = maxLum - minLum;
+
+            // 16-point outer perimeter ring at radius 0.36 and 0.41
+            static constexpr double PI2 = 6.283185307179586;
+            for (int ri = 0; ri < 2; ++ri) {
+                const double rad = (ri == 0) ? 0.36 : 0.41;
+                for (int k = 0; k < 16; ++k) {
+                    const double ang = (PI2 * k) / 16.0;
+                    const double u = c + 0.5 + rad * std::cos(ang);
+                    const double v = r + 0.5 + rad * std::sin(ang);
+                    const Pt2 pt = H.boardToScreen(u, v);
+                    const RGB px = buf.sampleScreen(pt.x, pt.y);
+                    const bool isGold = (px.r >= 145 && px.g >= 120 && (int(px.r) - int(px.b)) >= 32);
+                    if (isGold) {
+                        cs.ringGold += 1;
+                    } else if (px.r >= 88 && (int(px.r) - int(px.g)) >= 24 && (int(px.r) - int(px.b)) >= 10) {
+                        cs.ringCrim += 1;
+                    }
+                }
+            }
+
+            const bool isCandidate =
+                (cs.innerDarkPts >= 2 && cs.innerContrast >= 85) ||
+                (cs.cyanPts >= 4) ||
+                (cs.innerCrimPts >= 5);
+
+            if (isCandidate) {
+                cs.p0Score = cs.ringGold * 10 + cs.cyanPts * 4 + cs.innerDarkPts * 2 + cs.innerContrast / 3 - cs.ringCrim * 4 +
+                             ((std::abs(r - prevP0R) + std::abs(c - prevP0C) <= 2) ? 4 : 0);
+                // Avoid counting Row 10's crimson floor tile color as a crimson pawn ring unless strong token contrast exists
+                const int effRingCrim = (r == fog::GRID_N - 1 && cs.innerContrast < 120 && cs.innerCrimPts < 4) ? 0 : cs.ringCrim;
+                cs.p1Score = effRingCrim * 12 + cs.innerCrimPts * 6 + cs.innerDarkPts * 4 + cs.innerContrast / 2 - cs.ringGold * 8 +
+                             ((std::abs(r - prevP1R) + std::abs(c - prevP1C) <= 2) ? 4 : 0);
                 candidates.push_back(cs);
             }
         }
@@ -309,7 +338,7 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
             }
         }
     } else if (candidates.size() == 1) {
-        if (candidates[0].goldPts >= candidates[0].crimPts) {
+        if (candidates[0].ringGold >= candidates[0].ringCrim) {
             bestP0 = candidates[0];
             obs.p0Found = true;
         } else {
@@ -353,19 +382,23 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
         groupLinearSegments(vSeg, 11, false, c, obs.seals);
     }
 
-    // Check adjacent open tiles of P0 for bright gold step-hint dot
+    // Check adjacent open tiles of P0 for bright gold step-hint ring (3x3 patch around center)
     static constexpr int DR[4] = {-1, 1, 0, 0};
     static constexpr int DC[4] = {0, 0, -1, 1};
-    for (int d = 0; d < 4; ++d) {
+    for (int d = 0; d < 4 && !obs.goldStepHintsDetected; ++d) {
         const int nr = obs.p0R + DR[d];
         const int nc = obs.p0C + DC[d];
         if (nr < 0 || nr >= 11 || nc < 0 || nc >= 11) continue;
         if (nr == obs.p1R && nc == obs.p1C) continue;
-        const Pt2 pt = H.boardToScreen(nc + 0.5, nr + 0.5);
-        const RGB px = buf.sampleScreen(pt.x, pt.y);
-        if (px.r >= 150 && px.g >= 125 && (int(px.r) - int(px.b)) >= 35) {
-            obs.goldStepHintsDetected = true;
-            break;
+        for (int dy = -1; dy <= 1 && !obs.goldStepHintsDetected; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                const Pt2 pt = H.boardToScreen(nc + 0.5 + dx * 0.08, nr + 0.5 + dy * 0.08);
+                const RGB px = buf.sampleScreen(pt.x, pt.y);
+                if (px.r >= 145 && px.g >= 115 && (int(px.r) - int(px.b)) >= 30) {
+                    obs.goldStepHintsDetected = true;
+                    break;
+                }
+            }
         }
     }
 

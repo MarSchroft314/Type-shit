@@ -6,21 +6,18 @@ A standalone, multi-threaded C++20 analysis engine (Stockfish-style Alpha-Beta +
 
 ## Quick Start
 
-### Option 1: Built-In Native Live Overlay (`fog_overlay.exe`)
+### Option 1: Built-In Native Control Panel + Live Overlay (`fog_overlay.exe`)
 
-No browser or manual clicking required — floats click-through directly over `scrcpy`, MuMu, Phone Link, or video recordings (`< 1 ms` board capture & vision):
+Standalone dual-window app (clickable draggable Control Panel with live `11×11` Mini-Board + POV toggle + click-through Board Overlay over MuMu, `scrcpy`, Phone Link, or recordings):
 
 ```powershell
 .\start_overlay.ps1
 ```
 
-- **`F9`**: Click the 4 outer corners of the `11×11` tile grid (`TL → TR → BR → BL`, auto-saved to `calibration.json`)
-- **`F8`**: Pause / Resume live scanning
-- **`F7` / `Shift+F7`**: Cycle Your / Rival Pathway
-- **`F6` / `Shift+F6`**: Force 3.5s Analysis / Enemy Threat Check
-- **`F5`**: Reset match state
-- **`F4`**: Toggle Debug Grid to verify corner alignment
-- **`F10`**: Exit overlay
+- **Click `Calibrate 4 Corners (F9)`** (or press **`F9`**): Click the 4 outer corners of the `11×11` tile grid (`TL → TR → BR → BL`, auto-saved to `calibration.json`; `Right-Click` or `Esc` to cancel)
+- **`POV: Auto | Your POV | Enemy POV`**: Flip the live Mini-Board 180° and inspect either Your best move or Enemy's best counter/threat
+- **`Grid` (`F4`)**: Toggle Debug Grid to verify corner alignment
+- **`You / Rival Pathway` (`F7` / `Shift+F7`)**, **`Analyze` (`F6`)**, **`Pause` (`F8`)**, **`Reset` (`F5`)**, **`Exit` (`F10`)**
 
 Rebuild from source with `.\build_overlay.ps1`.
 

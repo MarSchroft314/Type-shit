@@ -66,24 +66,26 @@ All 12 Duel-legal Pathways (once per match, uses the player's turn) are modeled 
 
 ### Launch Live Native Overlay (Recommended — Zero Manual Clicking)
 
-`overlay/fog_overlay.exe` is a standalone, click-through transparent Windows overlay (`Win32` + `GDI+`) with the C++20 engine embedded directly in-process:
+`overlay/fog_overlay.exe` is a standalone dual-window Windows app (`Win32` + `GDI+`) with the C++20 engine embedded in-process:
+- **Draggable Control Panel (`380×700`)**: Clickable buttons, **`POV: Auto | Your POV | Enemy POV`** toggle, live detected **`11×11` Mini-Board** (flips 180° in Enemy POV), horizontal Eval Bar, `#1 Best Move`, Top 3 PV lines, Pathway cyclers, and Think-Time presets (`1.5s` / `3.5s` / `5.0s`).
+- **Click-Through Board Overlay**: Projects the `#1` move arrow or tilted Seal bar directly on top of MuMu / `scrcpy` / Phone Link / recordings.
 
 ```powershell
 cd fog-labyrinth-engine
 .\start_overlay.ps1
 ```
 
-1. Press **`F9`** and click the **4 outer corners** of the `11×11` tile grid (`Top-Left → Top-Right → Bottom-Right → Bottom-Left`). Saved automatically to `calibration.json`.
-2. Press **`F4`** anytime to toggle the **Debug Grid** and confirm your 4 corners align cleanly with the grooves.
-3. Play normally on your PC mirror (`scrcpy`, MuMu, LDPlayer, Phone Link, or a recording) — vision scans the board in **< 1 ms**, projects the `#1` move arrow or Seal directly onto the tilted board, and displays Top 3 lines in the top-left HUD.
+1. Click **`Calibrate 4 Corners (F9)`** (or press **`F9`**) and click the **4 outer corners** of the `11×11` tile grid (`Top-Left → Top-Right → Bottom-Right → Bottom-Left`, right inside the dark outer rim). Saved automatically to `calibration.json`.
+2. Click **`Grid`** (or press **`F4`**) anytime to confirm the cyan grid lines sit cleanly on the grooves and the rings lock onto both pawns.
+3. Switch between **`POV: Auto`**, **`Your POV`**, and **`Enemy POV`** (180° Mini-Board flip + Rival's best move/threat in Crimson).
 
-#### Overlay Hotkeys (Global, Never Steals Focus)
-- **`F9`**: Calibrate 4 board corners (`Esc` to cancel)
-- **`F8`**: Pause / Resume live scanning & overlay
-- **`F7`** / **`Shift+F7`**: Cycle Your Pathway / Rival Pathway
-- **`F6`** / **`Shift+F6`**: Force 3.5s Analysis / Enemy Threat Check
-- **`F5`**: Reset match state
+#### Overlay Hotkeys (Optional Global Shortcuts)
+- **`F9`**: Calibrate 4 board corners (`Right-Click` or `Esc` to cancel)
 - **`F4`**: Toggle warped `11×11` Debug Grid
+- **`F7`** / **`Shift+F7`**: Cycle Your Pathway / Rival Pathway
+- **`F6`** / **`Shift+F6`**: Force Your POV / Enemy Threat Analysis
+- **`F8`**: Pause / Resume live scanning & overlay
+- **`F5`**: Reset match state
 - **`F10`**: Exit overlay
 
 To rebuild `fog_overlay.exe` from source:
