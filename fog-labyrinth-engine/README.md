@@ -14,11 +14,13 @@ Standalone dual-window app (spawns cleanly on the right side of your screen; loc
 .\start_overlay.ps1
 ```
 
-- **Click `Calibrate 4 Corners (F9)`** (or press **`F9`**): Click the 4 outer corners of the `11×11` tile grid in **any order** (auto-canonicalized clockwise `TL → TR → BR → BL` and saved to `calibration.json`; `Right-Click` or `Esc` to cancel)
+- **Click `Calibrate (F9)`** (or press **`F9`**): Click the 4 outer corners of the `11×11` tile grid in **any order** — **`Auto-Snap`** automatically refines corners to the exact outer edges of the Top Gold & Bottom Crimson rows (`Right-Click` or `Esc` to cancel)
+- **`Auto-Snap` & `BOARD OK` Health Guard**: Click **`Auto-Snap`** anytime to re-snap the grid onto your MuMu/scrcpy window; header shows **`BOARD OK`**, **`COVERED`** (freezes state when Duel Chat/popups cover the board), or **`CHECK ALIGN`**
 - **`Adjust`**: Drag any of the 4 corner handles 1–2px live over the `11×11` grid
-- **Stockfish-Style `Your POV` + `Live (Inf)` Defaults**: Starts in **`Your POV`** with continuous **`Live (Inf)`** iterative deepening (or switch to **`3.5s Deep`** / **`5.0s Max`**), `depth >= 4` arrow stabilization (no shallow move jumping), `Win N`/`Loss N` Top-3 PV lines, and 4-quadrant pawn detection immune to Seal bleed and Row-10 step-hint rings
+- **3D Vision & Mid-Drag Guard**: Samples raised 3D horizontal Seals above the groove, uses confirmed-Seal pawn masking + dimmed bronze-gold & active crimson ring calibration, ignores mid-drag Seal bars, and distinguishes 2-tile vs. Giant 4-tile Seals
+- **Stockfish-Style `Your POV` + `Live (Inf)` + Clickable PV Lines**: Starts in **`Your POV`** with continuous **`Live (Inf)`** iterative deepening (or **`3.5s`** / **`5.0s`**), `depth >= 4` arrow stabilization, `Win N`/`Loss N` mate scores, and **clickable `#1/#2/#3` PV rows** to preview any candidate line right on the board
 - **`POV: Auto | Your POV | Enemy POV`**: Flip the live Spirit-Vision Mini-Board 180° and inspect either Your best move or Enemy's best counter/threat
-- **Power / Law / Decoy Overrides**: Click `My Pwr`, `Opp Pwr`, or `Law` on the panel, Right-click any Seal on the Mini-Board to mark a `Spectator` decoy, and automatic 2-tile vs. Giant 4-tile Seal parsing based on active Pathways
+- **Power / Law / Decoy / Rec Overrides**: Click `My Pwr`, `Opp Pwr`, or `Law` on the panel, Right-click any Seal on the Mini-Board to mark a `Spectator` decoy, and toggle **`Rec: ON/OFF`** if you want screen recordings/OBS to capture the board arrows
 - **`#2 Arrow: ON/OFF`**, **`Grid` (`F4`)**, **`Analyze` (`F6`)**, **`Pause` (`F8`)**, **`Reset` (`F5`)**, **`Exit` (`F10`)**
 
 Rebuild from source with `.\build_overlay.ps1`.

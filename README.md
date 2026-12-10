@@ -67,17 +67,17 @@ All 12 Duel-legal Pathways (once per match, uses the player's turn) are modeled 
 ### Launch Live Native Overlay (Recommended — Zero Manual Clicking)
 
 `overlay/fog_overlay.exe` is a standalone dual-window Windows app (`Win32` + `GDI+`) with the C++20 engine embedded in-process:
-- **Draggable Control Panel (`396×744`, spawns on right side of screen)**: Clickable buttons, **`POV: Auto | Your POV | Enemy POV`** (defaults to **`Your POV`** + **`Live (Inf)`** continuous Stockfish-style deepening so the engine keeps searching deeper without stopping at 3.5s or flipping moves mid-turn), `depth >= 4` arrow stabilization, live **`11×11` Mini-Board with Spirit Vision paths** (flips 180° in Enemy POV), horizontal Eval Bar, `#1 Best Move` with `LIVE`/`LOCKED`/`THINKING` status badge, Top 3 PV lines (with `Win N`/`Loss N` mate distances), Pathway & Power/Law overrides (`My Pwr`, `Opp Pwr`, `Law`), Right-Click Seal decoy toggle, and `#2 Arrow` toggle.
-- **Window-Locked Board Overlay**: Automatically tracks the target window (`MuMu`, `scrcpy`, `Phone Link`, etc.) if moved/resized/minimized, lets you fine-tune corners live with **`Adjust`**, auto-canonicalizes corners in **any click order** (`canonicalizeCorners`), distinguishes 2-tile vs. Giant 4-tile Seals, uses 4-quadrant pawn detection immune to Seal bleed and Row-10 step-hint rings, and projects **`#1` (Cyan/Crimson) + `#2` (Violet)** move arrows & tilted Seal bars directly onto the 3D board.
+- **Draggable Control Panel (`396×744`, spawns on right side of screen)**: Live **`BOARD OK` / `COVERED` / `CHECK ALIGN`** health badge (freezes the board when Duel Chat or a popup covers it), **`Calibrate` | `Auto-Snap` | `Adjust` | `Grid`**, **`POV: Auto | Your POV | Enemy POV`** (defaults to **`Your POV`** + **`Live (Inf)`** continuous Stockfish-style deepening), `depth >= 4` arrow stabilization, **`11×11` Mini-Board with Spirit Vision paths** (flips 180° in Enemy POV), horizontal Eval Bar, `#1 Best Move` with `LIVE`/`LOCKED`/`THINKING` status badge, **clickable Top 3 PV lines** (`#1`/`#2`/`#3` preview right onto the board, `Win N`/`Loss N` mate distances), Pathway & Power/Law overrides (`My Pwr`, `Opp Pwr`, `Law`), Right-Click Seal decoy toggle, **`#2` Arrow**, and **`Rec: ON/OFF`** capture-visibility toggle for screen recordings.
+- **Window-Locked Board Overlay**: Automatically tracks the target window (`MuMu`, `scrcpy`, `Phone Link`, etc.) if moved/resized/minimized, supports **`Auto-Snap`** automatic corner detection (snaps tile-center or rough clicks straight to exact outer Gold/Crimson goal-row edges across any click order), calibrated 3D horizontal Seal height sampling, confirmed-Seal pawn masking (works on dimmed/active turns & Seal clusters alike), mid-drag preview filtering, and projects **`#1` (Cyan/Crimson) + `#2` (Violet)** move arrows & tilted Seal bars directly onto the 3D board.
 
 ```powershell
 cd fog-labyrinth-engine
 .\start_overlay.ps1
 ```
 
-1. Click **`Calibrate 4 Corners (F9)`** (or press **`F9`**) and click the **4 outer corners** of the `11×11` tile grid in **any order** (automatically sorted clockwise into `Top-Left → Top-Right → Bottom-Right → Bottom-Left`, saved to `calibration.json`).
+1. Click **`Calibrate (F9)`** (or press **`F9`**) and click the **4 outer corners** of the `11×11` tile grid in **any order** — **`Auto-Snap`** automatically refines them to the exact outer edges of the top Gold and bottom Crimson rows (or click **`Auto-Snap`** anytime if your saved calibration drifts).
 2. Click **`Adjust`** anytime to drag any corner handle 1–2 pixels live while viewing the `11×11` cyan grid.
-3. Choose **`Live (Inf)`** for continuous Stockfish-style analysis (or **`3.5s Deep`** / **`5.0s Max`**), and switch between **`Your POV`**, **`POV: Auto`**, and **`Enemy POV`** (180° Mini-Board flip + Rival's best move/threat in Crimson).
+3. Choose **`Live (Inf)`** for continuous Stockfish-style analysis (or **`3.5s`** / **`5.0s`**), click any **`#1`/`#2`/`#3` PV row** to preview alternate lines, toggle **`Rec: ON`** if recording the screen, and switch between **`Your POV`**, **`POV: Auto`**, and **`Enemy POV`**.
 
 #### Overlay Hotkeys (Optional Global Shortcuts)
 - **`F9`**: Calibrate 4 board corners (`Right-Click` or `Esc` to cancel)

@@ -134,6 +134,12 @@ enum class SegColor : uint8_t {
     GREEN_VINE = 3
 };
 
+enum class BoardHealth {
+    OK = 0,
+    COVERED = 1,
+    MISALIGNED = 2
+};
+
 struct DetectedSeal {
     fog::SealShape shape = fog::SealShape::SEAL_H;
     int r = 0;
@@ -143,6 +149,10 @@ struct DetectedSeal {
 
 struct BoardObservation {
     bool valid = false;
+    BoardHealth health = BoardHealth::OK;
+    int goldRowTiles = 0;
+    int crimRowTiles = 0;
+    bool dragPreviewDetected = false;
     int p0R = 10, p0C = 5;
     int p1R = 0, p1C = 5;
     bool p0Found = false;
@@ -154,6 +164,16 @@ struct BoardObservation {
     bool goldStepHintsDetected = false;
     double visionMs = 0.0;
 };
+
+inline bool isGoldGoalTilePx(RGB px) {
+    return px.r >= 78 && px.g >= 62 && (int(px.r) - int(px.b)) >= 14 &&
+           (int(px.r) - int(px.g)) <= 38 && px.r <= 175;
+}
+
+inline bool isCrimGoalTilePx(RGB px) {
+    return px.r >= 75 && (int(px.r) - int(px.g)) >= 16 &&
+           (int(px.r) - int(px.b)) >= 8 && px.g <= 95 && px.r <= 170;
+}
 
 inline bool isGoldSealPx(RGB px) {
     return (px.r >= 135 && px.g >= 105 && (int(px.r) - int(px.b)) >= 40) ||
@@ -171,37 +191,63 @@ inline bool isGreenVinePx(RGB px) {
 
 inline SegColor classifyEdgeSegment(const PixelBuffer& buf, const Homography& H,
                                     bool horizontal, int r, int c) {
-    static constexpr double T[5] = {0.25, 0.375, 0.50, 0.625, 0.75};
-    static constexpr double OFF[5] = {-0.14, -0.07, 0.0, 0.07, 0.14};
-
     int bestGold = 0, bestCrimson = 0, bestGreen = 0;
-    for (int oi = 0; oi < 5; ++oi) {
-        int gCnt = 0, cCnt = 0, vCnt = 0;
-        for (int ti = 0; ti < 5; ++ti) {
-            const double u = horizontal ? (c + T[ti]) : (c + 1.0 + OFF[oi]);
-            const double v = horizontal ? (r + 1.0 + OFF[oi]) : (r + T[ti]);
-            const Pt2 pt = H.boardToScreen(u, v);
-            // Check 3 pixels perpendicular (-1, 0, +1 px) so thin 2px vertical grooves never miss
-            bool hitG = false, hitC = false, hitV = false;
-            for (int d = -1; d <= 1; ++d) {
-                const RGB px = buf.sampleScreen(pt.x + (horizontal ? 0 : d), pt.y + (horizontal ? d : 0));
-                if (isGoldSealPx(px)) hitG = true;
-                else if (isCrimsonSealPx(px)) hitC = true;
-                else if (isGreenVinePx(px)) hitV = true;
-            }
-            if (hitG) ++gCnt;
-            if (hitC) ++cCnt;
-            if (hitV) ++vCnt;
-        }
-        bestGold = std::max(bestGold, gCnt);
-        bestCrimson = std::max(bestCrimson, cCnt);
-        bestGreen = std::max(bestGreen, vCnt);
-    }
 
-    if (bestGreen >= 3) return SegColor::GREEN_VINE;
-    if (bestCrimson >= 3 && bestCrimson >= bestGold) return SegColor::CRIMSON;
-    if (bestGold >= 3) return SegColor::GOLD;
-    return SegColor::NONE;
+    if (horizontal) {
+        static constexpr double T_H[5] = {0.15, 0.32, 0.50, 0.68, 0.85};
+        // Raised 3D horizontal Seals sit above the floor groove (v = r + 1.0); 0.0 keeps Mother Vine detection intact.
+        static constexpr double OFF_H[6] = {-0.44, -0.36, -0.28, -0.18, -0.08, 0.0};
+        for (int oi = 0; oi < 6; ++oi) {
+            int gCnt = 0, cCnt = 0, vCnt = 0;
+            for (int ti = 0; ti < 5; ++ti) {
+                const Pt2 pt = H.boardToScreen(c + T_H[ti], r + 1.0 + OFF_H[oi]);
+                bool hitG = false, hitC = false, hitV = false;
+                for (int d = -1; d <= 1; ++d) {
+                    const RGB px = buf.sampleScreen(pt.x, pt.y + d);
+                    if (isGoldSealPx(px)) hitG = true;
+                    else if (isCrimsonSealPx(px)) hitC = true;
+                    else if (isGreenVinePx(px)) hitV = true;
+                }
+                if (hitG) ++gCnt;
+                if (hitC) ++cCnt;
+                if (hitV) ++vCnt;
+            }
+            bestGold = std::max(bestGold, gCnt);
+            bestCrimson = std::max(bestCrimson, cCnt);
+            bestGreen = std::max(bestGreen, vCnt);
+        }
+        if (bestGreen >= 3) return SegColor::GREEN_VINE;
+        if (bestCrimson >= 4 && bestCrimson >= bestGold) return SegColor::CRIMSON;
+        if (bestGold >= 4) return SegColor::GOLD;
+        return SegColor::NONE;
+    } else {
+        // Sample upper/mid vertical groove [0.08..0.56] so horizontal Seals along v = r + 1.0 never bleed into vertical segments.
+        static constexpr double T_V[5] = {0.08, 0.20, 0.32, 0.44, 0.56};
+        static constexpr double OFF_V[5] = {-0.14, -0.07, 0.0, 0.07, 0.14};
+        for (int oi = 0; oi < 5; ++oi) {
+            int gCnt = 0, cCnt = 0, vCnt = 0;
+            for (int ti = 0; ti < 5; ++ti) {
+                const Pt2 pt = H.boardToScreen(c + 1.0 + OFF_V[oi], r + T_V[ti]);
+                bool hitG = false, hitC = false, hitV = false;
+                for (int d = -1; d <= 1; ++d) {
+                    const RGB px = buf.sampleScreen(pt.x + d, pt.y);
+                    if (isGoldSealPx(px)) hitG = true;
+                    else if (isCrimsonSealPx(px)) hitC = true;
+                    else if (isGreenVinePx(px)) hitV = true;
+                }
+                if (hitG) ++gCnt;
+                if (hitC) ++cCnt;
+                if (hitV) ++vCnt;
+            }
+            bestGold = std::max(bestGold, gCnt);
+            bestCrimson = std::max(bestCrimson, cCnt);
+            bestGreen = std::max(bestGreen, vCnt);
+        }
+        if (bestGreen >= 3) return SegColor::GREEN_VINE;
+        if (bestCrimson >= 3 && bestCrimson >= bestGold) return SegColor::CRIMSON;
+        if (bestGold >= 3) return SegColor::GOLD;
+        return SegColor::NONE;
+    }
 }
 
 inline void groupLinearSegments(const SegColor segs[], int len, bool horizontal, int fixedIdx,
@@ -246,7 +292,97 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                                      bool allowGiant0 = false, bool allowGiant1 = false) {
     const auto t0 = std::chrono::steady_clock::now();
     BoardObservation obs{};
-    if (!H.valid || buf.width <= 0 || buf.height <= 0) return obs;
+    if (!H.valid || buf.width <= 0 || buf.height <= 0) {
+        obs.health = BoardHealth::MISALIGNED;
+        return obs;
+    }
+
+    // Step A: Board Visibility & Alignment Health Guard (Goal rows r=0 Gold, r=10 Crimson)
+    auto countGoalTileRow = [&](int row, bool goldRow) -> int {
+        static constexpr double DU[5] = {0.0, -0.22, 0.22, 0.0, 0.0};
+        static constexpr double DV[5] = {0.0, 0.0, 0.0, -0.22, 0.22};
+        int matchingTiles = 0;
+        for (int c = 0; c < fog::GRID_N; ++c) {
+            int hits = 0;
+            for (int k = 0; k < 5; ++k) {
+                const Pt2 pt = H.boardToScreen(c + 0.5 + DU[k], row + 0.5 + DV[k]);
+                const RGB px = buf.sampleScreen(pt.x, pt.y);
+                if (goldRow ? isGoldGoalTilePx(px) : isCrimGoalTilePx(px)) {
+                    ++hits;
+                }
+            }
+            if (hits >= 1) ++matchingTiles;
+        }
+        return matchingTiles;
+    };
+
+    obs.goldRowTiles = countGoalTileRow(0, true);
+    obs.crimRowTiles = countGoalTileRow(fog::GRID_N - 1, false);
+    if (obs.goldRowTiles <= 2 && obs.crimRowTiles <= 2) {
+        obs.health = BoardHealth::COVERED;
+        obs.valid = false;
+        obs.visionMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return obs;
+    }
+    if (obs.goldRowTiles < 5 || obs.crimRowTiles < 5) {
+        obs.health = BoardHealth::MISALIGNED;
+        obs.valid = false;
+        obs.visionMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        return obs;
+    }
+    obs.health = BoardHealth::OK;
+
+    // Step B: Sample all 10x11 horizontal & 10x11 vertical grooves FIRST so pawn detection masks out Seal bars
+    SegColor hSeg[10][11]{};
+    for (int r = 0; r < 10; ++r) {
+        int greenCount = 0;
+        int nonGreenCol = -1;
+        for (int c = 0; c < 11; ++c) {
+            hSeg[r][c] = classifyEdgeSegment(buf, H, true, r, c);
+            if (hSeg[r][c] == SegColor::GREEN_VINE) {
+                ++greenCount;
+            } else {
+                nonGreenCol = c;
+            }
+        }
+        if (greenCount >= 8 && nonGreenCol >= 0) {
+            obs.vineActive = true;
+            obs.vineRow = r;
+            obs.vineGap = nonGreenCol;
+        } else {
+            groupLinearSegments(hSeg[r], 11, true, r, obs.seals, allowGiant0, allowGiant1);
+        }
+    }
+
+    SegColor vSeg[10][11]{};
+    for (int c = 0; c < 10; ++c) {
+        for (int r = 0; r < 11; ++r) {
+            vSeg[c][r] = classifyEdgeSegment(buf, H, false, r, c);
+        }
+        groupLinearSegments(vSeg[c], 11, false, c, obs.seals, allowGiant0, allowGiant1);
+    }
+
+    // Mark only confirmed multi-tile Seals (and active vine) so a glowing pawn ring never masks itself out
+    bool confirmedH[10][11]{};
+    bool confirmedV[10][11]{};
+    for (const auto& ds : obs.seals) {
+        if (ds.shape == fog::SealShape::SEAL_H || ds.shape == fog::SealShape::GIANT_H) {
+            const int span = (ds.shape == fog::SealShape::GIANT_H) ? 4 : 2;
+            for (int k = 0; k < span && ds.c + k < 11; ++k) {
+                if (ds.r >= 0 && ds.r < 10) confirmedH[ds.r][ds.c + k] = true;
+            }
+        } else {
+            const int span = (ds.shape == fog::SealShape::GIANT_V) ? 4 : 2;
+            for (int k = 0; k < span && ds.r + k < 11; ++k) {
+                if (ds.c >= 0 && ds.c < 10) confirmedV[ds.c][ds.r + k] = true;
+            }
+        }
+    }
+    if (obs.vineActive && obs.vineRow >= 0 && obs.vineRow < 10) {
+        for (int c = 0; c < 11; ++c) {
+            if (c != obs.vineGap) confirmedH[obs.vineRow][c] = true;
+        }
+    }
 
     struct CellScore {
         int r = 0, c = 0;
@@ -264,22 +400,30 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
     std::vector<CellScore> candidates;
     candidates.reserve(24);
 
+    // Step C: Seal-masked Pawn Detection
     for (int r = 0; r < fog::GRID_N; ++r) {
         for (int c = 0; c < fog::GRID_N; ++c) {
             CellScore cs{r, c, 0, 0, 0, 0, 0, 0, 0, 0};
             int minLum = 255, maxLum = 0;
+            const bool sealBelow = (r < 10 && confirmedH[r][c]);
+            const bool sealLeft = (c > 0 && confirmedV[c - 1][r]);
+            const bool sealRight = (c < 10 && confirmedV[c][r]);
+            const double uMin = sealLeft ? 0.40 : 0.30;
+            const double uMax = sealRight ? 0.60 : 0.70;
+            int deepDarkPts = 0;
 
-            // 5x5 inner disc inside [c+0.30, c+0.70] x [r+0.30, r+0.70] to stay clear of raised Seal grooves
+            // 5x5 inner disc; keep clear of raised horizontal & vertical Seals along tile borders
             for (int dy = 0; dy < 5; ++dy) {
-                const double v = r + 0.30 + dy * 0.10;
+                const double v = sealBelow ? (r + 0.18 + dy * 0.075) : (r + 0.30 + dy * 0.10);
                 for (int dx = 0; dx < 5; ++dx) {
-                    const double u = c + 0.30 + dx * 0.10;
+                    const double u = c + uMin + (dx / 4.0) * (uMax - uMin);
                     const Pt2 pt = H.boardToScreen(u, v);
                     const RGB px = buf.sampleScreen(pt.x, pt.y);
                     const int lum = (int(px.r) + int(px.g) + int(px.b)) / 3;
                     minLum = std::min(minLum, lum);
                     maxLum = std::max(maxLum, lum);
                     if (lum < 48) cs.innerDarkPts += 1;
+                    if (lum <= 32) ++deepDarkPts;
                     if (px.b >= 145 && px.g >= 135) cs.cyanPts += 1;
                     if (px.r >= 135 && (int(px.r) - int(px.g)) >= 55 && (int(px.r) - int(px.b)) >= 65) {
                         cs.innerCrimPts += 1;
@@ -288,50 +432,62 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
             }
             cs.innerContrast = maxLum - minLum;
 
-            // 16-point outer perimeter ring at radius 0.36 and 0.41; track 4-quadrant coverage
-            // so a flat horizontal/vertical Seal along one tile edge cannot mimic a round pawn ring.
+            // 16-point outer perimeter ring; aspect-matched (RAD_U, RAD_V) for 3D ~1.25:1 tiles so Left/Right stay on circular pawn rings.
             static constexpr double PI2 = 6.283185307179586;
-            int goldMask = 0, crimMask = 0;
+            static constexpr double RAD_U[2] = {0.29, 0.35};
+            static constexpr double RAD_V[2] = {0.35, 0.41};
+            int goldMask = 0, crimMask = 0, availMask = 0;
             for (int ri = 0; ri < 2; ++ri) {
-                const double rad = (ri == 0) ? 0.36 : 0.41;
                 for (int k = 0; k < 16; ++k) {
                     const double ang = (PI2 * k) / 16.0;
-                    const double u = c + 0.5 + rad * std::cos(ang);
-                    const double v = r + 0.5 + rad * std::sin(ang);
+                    const double u = c + 0.5 + RAD_U[ri] * std::cos(ang);
+                    const double v = r + 0.5 + RAD_V[ri] * std::sin(ang);
+                    if ((sealBelow && v > r + 0.50) ||
+                        (sealRight && u > c + 0.66) ||
+                        (sealLeft && u < c + 0.34)) {
+                        continue;
+                    }
+                    const int quad = (k <= 1 || k == 15) ? 1 : (k <= 5) ? 2 : (k <= 9) ? 4 : 8;
+                    availMask |= quad;
                     const Pt2 pt = H.boardToScreen(u, v);
                     const RGB px = buf.sampleScreen(pt.x, pt.y);
-                    const int quad = (k <= 1 || k == 15) ? 1 : (k <= 5) ? 2 : (k <= 9) ? 4 : 8;
-                    const bool isGold = (px.r >= 145 && px.g >= 120 && (int(px.r) - int(px.b)) >= 32);
+                    const bool isGold = (px.r >= 95 && px.g >= 78 && (int(px.r) - int(px.b)) >= 32 && (int(px.g) - int(px.b)) >= 20);
                     if (isGold) {
                         cs.ringGold += 1;
                         goldMask |= quad;
-                    } else if (px.r >= 82 && (int(px.r) - int(px.g)) >= 24 && (int(px.r) - int(px.b)) >= 10) {
+                    } else if (px.r >= 76 && (int(px.r) - int(px.g)) >= 20 && (int(px.r) - int(px.b)) >= 8) {
                         cs.ringCrim += 1;
                         crimMask |= quad;
                     }
                 }
             }
-            const int goldQuads = ((goldMask & 1) ? 1 : 0) + ((goldMask & 2) ? 1 : 0) +
-                                  ((goldMask & 4) ? 1 : 0) + ((goldMask & 8) ? 1 : 0);
-            const int crimQuads = ((crimMask & 1) ? 1 : 0) + ((crimMask & 2) ? 1 : 0) +
-                                  ((crimMask & 4) ? 1 : 0) + ((crimMask & 8) ? 1 : 0);
+            auto pop4 = [](int m) -> int {
+                return ((m & 1) ? 1 : 0) + ((m & 2) ? 1 : 0) + ((m & 4) ? 1 : 0) + ((m & 8) ? 1 : 0);
+            };
+            const int goldQuads = pop4(goldMask);
+            const int crimQuads = pop4(crimMask);
+            const int availQuads = pop4(availMask);
+            const int needQuads = std::min(3, std::max(2, availQuads));
 
             const bool isCandidate =
                 (cs.innerDarkPts >= 2 && cs.innerContrast >= 75) ||
                 (cs.cyanPts >= 4) ||
-                (cs.innerCrimPts >= 5 && crimQuads >= 3);
+                (cs.innerCrimPts >= 5 && crimQuads >= needQuads);
 
             if (isCandidate) {
                 const bool hasPawnBody = (cs.innerDarkPts >= 6 || cs.cyanPts >= 4);
                 const int effGoldQuads = (r == 0 && !hasPawnBody) ? 0 : goldQuads;
                 const int effCrimQuads = (r == fog::GRID_N - 1 && !hasPawnBody) ? 0 : crimQuads;
-                const int effRingGold = (effGoldQuads >= 3) ? cs.ringGold : (effGoldQuads > 0 ? cs.ringGold / 4 : 0);
-                const int effRingCrim = (effCrimQuads >= 3) ? cs.ringCrim : (effCrimQuads > 0 ? cs.ringCrim / 4 : 0);
+                const int effRingGold = (effGoldQuads >= needQuads) ? cs.ringGold : (effGoldQuads > 0 ? cs.ringGold / 4 : 0);
+                const int effRingCrim = (effCrimQuads >= needQuads) ? cs.ringCrim : (effCrimQuads > 0 ? cs.ringCrim / 4 : 0);
                 const int penCrimForP0 = (r == fog::GRID_N - 1) ? 0 : effRingCrim * 4;
                 const int penGoldForP1 = (r == 0) ? 0 : effRingGold * 8;
-                cs.p0Score = effRingGold * 10 + effGoldQuads * 12 + cs.cyanPts * 4 + cs.innerDarkPts * 2 + cs.innerContrast / 3 - penCrimForP0 +
+                const int missP0 = (effRingGold < 2) ? 500 : 0;
+                const int missP1 = (effRingCrim < 2 && cs.innerCrimPts < 3) ? 500 : 0;
+                const int noBodyPen = (deepDarkPts < 2 && cs.cyanPts < 4 && cs.innerCrimPts < 5) ? 350 : 0;
+                cs.p0Score = effRingGold * 10 + effGoldQuads * 12 + cs.cyanPts * 4 + cs.innerDarkPts * 2 + cs.innerContrast / 3 - penCrimForP0 - missP0 - noBodyPen +
                              ((std::abs(r - prevP0R) + std::abs(c - prevP0C) <= 2) ? 4 : 0);
-                cs.p1Score = effRingCrim * 12 + effCrimQuads * 14 + cs.innerCrimPts * 6 + cs.innerDarkPts * 4 + cs.innerContrast / 2 - penGoldForP1 +
+                cs.p1Score = effRingCrim * 12 + effCrimQuads * 14 + cs.innerCrimPts * 6 + cs.innerDarkPts * 4 + cs.innerContrast / 2 - penGoldForP1 - missP1 - noBodyPen +
                              ((std::abs(r - prevP1R) + std::abs(c - prevP1C) <= 2) ? 4 : 0);
                 candidates.push_back(cs);
             }
@@ -369,36 +525,6 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
     obs.p1R = obs.p1Found ? bestP1.r : prevP1R;
     obs.p1C = obs.p1Found ? bestP1.c : prevP1C;
 
-    // Sample all 10x11 horizontal & 11x10 vertical grooves
-    SegColor hSeg[10][11]{};
-    for (int r = 0; r < 10; ++r) {
-        int greenCount = 0;
-        int nonGreenCol = -1;
-        for (int c = 0; c < 11; ++c) {
-            hSeg[r][c] = classifyEdgeSegment(buf, H, true, r, c);
-            if (hSeg[r][c] == SegColor::GREEN_VINE) {
-                ++greenCount;
-            } else {
-                nonGreenCol = c;
-            }
-        }
-        if (greenCount >= 8 && nonGreenCol >= 0) {
-            obs.vineActive = true;
-            obs.vineRow = r;
-            obs.vineGap = nonGreenCol;
-        } else {
-            groupLinearSegments(hSeg[r], 11, true, r, obs.seals, allowGiant0, allowGiant1);
-        }
-    }
-
-    for (int c = 0; c < 10; ++c) {
-        SegColor vSeg[11]{};
-        for (int r = 0; r < 11; ++r) {
-            vSeg[r] = classifyEdgeSegment(buf, H, false, r, c);
-        }
-        groupLinearSegments(vSeg, 11, false, c, obs.seals, allowGiant0, allowGiant1);
-    }
-
     // Check adjacent open tiles of P0 for bright gold step-hint ring (3x3 patch around center)
     static constexpr int DR[4] = {-1, 1, 0, 0};
     static constexpr int DC[4] = {0, 0, -1, 1};
@@ -419,10 +545,155 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
         }
     }
 
+    // Step D: Mid-Drag Seal Preview Filter (tilted beige bar hovering across non-pawn tile centers)
+    int dragHits = 0;
+    for (int r = 1; r < fog::GRID_N - 1; ++r) {
+        for (int c = 0; c < fog::GRID_N; ++c) {
+            if ((std::abs(r - obs.p0R) + std::abs(c - obs.p0C) <= 1) ||
+                (r == obs.p1R && c == obs.p1C)) {
+                continue;
+            }
+            const Pt2 pt = H.boardToScreen(c + 0.5, r + 0.5);
+            const RGB px = buf.sampleScreen(pt.x, pt.y);
+            if (px.r >= 170 && px.g >= 155 && px.b >= 115 &&
+                (int(px.r) - int(px.b)) <= 65 && std::abs(int(px.r) - int(px.g)) <= 25) {
+                ++dragHits;
+            }
+        }
+    }
+    obs.dragPreviewDetected = (dragHits >= 2);
+
     obs.valid = obs.p0Found && obs.p1Found;
     const auto t1 = std::chrono::steady_clock::now();
     obs.visionMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     return obs;
+}
+
+inline bool autoSnapBoardCorners(const PixelBuffer& buf, int sx0, int sy0, int sx1, int sy1, Pt2 outCorners[4]) {
+    if (buf.width <= 0 || buf.height <= 0) return false;
+    const int bx0 = buf.originX;
+    const int by0 = buf.originY;
+    const int bx1 = bx0 + buf.width - 1;
+    const int by1 = by0 + buf.height - 1;
+    sx0 = std::clamp(sx0, bx0, bx1);
+    sx1 = std::clamp(sx1, bx0, bx1);
+    sy0 = std::clamp(sy0, by0, by1);
+    sy1 = std::clamp(sy1, by0, by1);
+    const int w = sx1 - sx0 + 1;
+    const int h = sy1 - sy0 + 1;
+    if (w < 120 || h < 120) return false;
+
+    const int minRun = (w < 400) ? 4 : 6;
+    struct RowSpan { int y = 0, cnt = 0, minX = 0, maxX = 0; };
+    auto scanBand = [&](int yStart, int yEnd, bool gold, int maxGap, int minRowPx, int minBandH, int maxBandH) -> RowSpan {
+        std::vector<RowSpan> rows;
+        rows.reserve(yEnd - yStart + 1);
+        for (int y = yStart; y <= yEnd; ++y) {
+            int curTot = 0, curMin = 999999, curMax = -1;
+            int bestRowTot = 0, bestRowMin = 999999, bestRowMax = -1;
+            int x = sx0;
+            while (x <= sx1) {
+                const RGB px = buf.sampleScreen(x, y);
+                const bool match = gold ? isGoldGoalTilePx(px) : isCrimGoalTilePx(px);
+                if (!match) { ++x; continue; }
+                int j = x + 1;
+                while (j <= sx1) {
+                    const RGB p2 = buf.sampleScreen(j, y);
+                    if (!(gold ? isGoldGoalTilePx(p2) : isCrimGoalTilePx(p2))) break;
+                    ++j;
+                }
+                if (j - x >= minRun) {
+                    // Cluster adjacent tile runs (tolerates Turn-1 pawn/hints gap in goal row); ignore distant UI icons
+                    if (curMax >= 0 && (x - curMax) <= maxGap) {
+                        curTot += (j - x);
+                        curMax = j - 1;
+                    } else {
+                        if (curTot > bestRowTot) {
+                            bestRowTot = curTot;
+                            bestRowMin = curMin;
+                            bestRowMax = curMax;
+                        }
+                        curTot = (j - x);
+                        curMin = x;
+                        curMax = j - 1;
+                    }
+                }
+                x = j;
+            }
+            if (curTot > bestRowTot) {
+                bestRowTot = curTot;
+                bestRowMin = curMin;
+                bestRowMax = curMax;
+            }
+            if (bestRowTot >= minRowPx && bestRowMax > bestRowMin) {
+                rows.push_back({y, bestRowTot, bestRowMin, bestRowMax});
+            }
+        }
+        RowSpan best{};
+        int bestScore = -1;
+        size_t i = 0;
+        while (i < rows.size()) {
+            size_t j = i;
+            int sumCnt = rows[i].cnt;
+            while (j + 1 < rows.size() && rows[j + 1].y - rows[j].y <= 3) {
+                ++j;
+                sumCnt += rows[j].cnt;
+            }
+            const int bh = rows[j].y - rows[i].y + 1;
+            if (bh >= minBandH && bh <= maxBandH && sumCnt > bestScore) {
+                int peakCnt = 0;
+                for (size_t k = i; k <= j; ++k) peakCnt = std::max(peakCnt, rows[k].cnt);
+                std::vector<int> minXs, maxXs;
+                for (size_t k = i; k <= j; ++k) {
+                    if (rows[k].cnt >= (peakCnt * 3) / 4) {
+                        minXs.push_back(rows[k].minX);
+                        maxXs.push_back(rows[k].maxX);
+                    }
+                }
+                if (minXs.empty()) {
+                    minXs.push_back(rows[i].minX);
+                    maxXs.push_back(rows[i].maxX);
+                }
+                std::sort(minXs.begin(), minXs.end());
+                std::sort(maxXs.begin(), maxXs.end());
+                bestScore = sumCnt;
+                best.y = gold ? rows[i].y : rows[j].y;
+                best.cnt = bh;
+                best.minX = minXs[minXs.size() / 2];
+                best.maxX = maxXs[maxXs.size() / 2];
+            }
+            i = j + 1;
+        }
+        return best;
+    };
+
+    const RowSpan topBand = scanBand(sy0, sy0 + static_cast<int>(h * 0.65), true,
+                                     std::clamp(w / 8, 52, 95),
+                                     std::clamp(w / 14, 36, 110), 5, std::max(14, static_cast<int>(h * 0.14)));
+    if (topBand.cnt <= 0 || topBand.maxX <= topBand.minX) return false;
+    const int topW = topBand.maxX - topBand.minX;
+    if (topW < 120) return false;
+
+    const int botSearchStart = std::min(sy1, topBand.y + topBand.cnt + static_cast<int>(topW * 0.45));
+    const RowSpan botBand = scanBand(botSearchStart, sy1, false,
+                                     std::clamp(topW / 2, 70, 150),
+                                     std::clamp(topW / 4, 36, 110), 6, std::max(16, static_cast<int>(h * 0.16)));
+    if (botBand.cnt <= 0 || botBand.maxX <= botBand.minX) return false;
+
+    const int botW = botBand.maxX - botBand.minX;
+    const int boardH = botBand.y - topBand.y;
+    if (botW < topW * 0.96 || botW > topW * 1.28) return false;
+    if (boardH < topW * 0.58 || boardH > topW * 1.15) return false;
+    const double topMid = 0.5 * (topBand.minX + topBand.maxX);
+    const double botMid = 0.5 * (botBand.minX + botBand.maxX);
+    if (std::abs(topMid - botMid) > topW * 0.12) return false;
+
+    outCorners[0] = {static_cast<double>(topBand.minX), static_cast<double>(topBand.y)};
+    outCorners[1] = {static_cast<double>(topBand.maxX), static_cast<double>(topBand.y)};
+    outCorners[2] = {static_cast<double>(botBand.maxX), static_cast<double>(botBand.y)};
+    outCorners[3] = {static_cast<double>(botBand.minX), static_cast<double>(botBand.y)};
+    canonicalizeCorners(outCorners);
+    return true;
 }
 
 } // namespace fog_overlay
