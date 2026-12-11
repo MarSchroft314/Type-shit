@@ -289,7 +289,8 @@ inline void groupLinearSegments(const SegColor segs[], int len, bool horizontal,
 
 inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H,
                                      int prevP0R, int prevP0C, int prevP1R, int prevP1C,
-                                     bool allowGiant0 = false, bool allowGiant1 = false) {
+                                     bool allowGiant0 = false, bool allowGiant1 = false,
+                                     bool hasPrev = false) {
     const auto t0 = std::chrono::steady_clock::now();
     BoardObservation obs{};
     if (!H.valid || buf.width <= 0 || buf.height <= 0) {
@@ -455,7 +456,7 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                     if (isGold) {
                         cs.ringGold += 1;
                         goldMask |= quad;
-                    } else if (px.r >= 76 && (int(px.r) - int(px.g)) >= 20 && (int(px.r) - int(px.b)) >= 8) {
+                    } else if (px.r >= 46 && (int(px.r) - int(px.g)) >= 24 && (int(px.r) - int(px.b)) >= 10) {
                         cs.ringCrim += 1;
                         crimMask |= quad;
                     }
@@ -475,7 +476,7 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                 (cs.innerCrimPts >= 5 && crimQuads >= needQuads);
 
             if (isCandidate) {
-                const bool hasPawnBody = (cs.innerDarkPts >= 6 || cs.cyanPts >= 4);
+                const bool hasPawnBody = (deepDarkPts >= 3 || cs.cyanPts >= 4);
                 const int effGoldQuads = (r == 0 && !hasPawnBody) ? 0 : goldQuads;
                 const int effCrimQuads = (r == fog::GRID_N - 1 && !hasPawnBody) ? 0 : crimQuads;
                 const int effRingGold = (effGoldQuads >= needQuads) ? cs.ringGold : (effGoldQuads > 0 ? cs.ringGold / 4 : 0);
@@ -485,10 +486,26 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                 const int missP0 = (effRingGold < 2) ? 500 : 0;
                 const int missP1 = (effRingCrim < 2 && cs.innerCrimPts < 3) ? 500 : 0;
                 const int noBodyPen = (deepDarkPts < 2 && cs.cyanPts < 4 && cs.innerCrimPts < 5) ? 350 : 0;
-                cs.p0Score = effRingGold * 10 + effGoldQuads * 12 + cs.cyanPts * 4 + cs.innerDarkPts * 2 + cs.innerContrast / 3 - penCrimForP0 - missP0 - noBodyPen +
-                             ((std::abs(r - prevP0R) + std::abs(c - prevP0C) <= 2) ? 4 : 0);
-                cs.p1Score = effRingCrim * 12 + effCrimQuads * 14 + cs.innerCrimPts * 6 + cs.innerDarkPts * 4 + cs.innerContrast / 2 - penGoldForP1 - missP1 - noBodyPen +
-                             ((std::abs(r - prevP1R) + std::abs(c - prevP1C) <= 2) ? 4 : 0);
+                const int dP0 = std::abs(r - prevP0R) + std::abs(c - prevP0C);
+                const int dP1 = std::abs(r - prevP1R) + std::abs(c - prevP1C);
+                int contP0 = 0, contP1 = 0;
+                if (hasPrev) {
+                    if (dP0 == 0) contP0 = 65;
+                    else if (dP0 <= 2) contP0 = 45;
+                    else if (dP0 >= 4) contP0 = -180;
+
+                    if (dP1 == 0) contP1 = 65;
+                    else if (dP1 <= 2) contP1 = 45;
+                    else if (dP1 >= 4) contP1 = -180;
+
+                    if (prevP0R > 2 && r == 0) contP0 -= 600;
+                    if (prevP1R < 8 && r == fog::GRID_N - 1) contP1 -= 600;
+                } else {
+                    if (dP0 <= 2) contP0 = 4;
+                    if (dP1 <= 2) contP1 = 4;
+                }
+                cs.p0Score = effRingGold * 10 + effGoldQuads * 12 + cs.cyanPts * 4 + cs.innerDarkPts * 2 + cs.innerContrast / 3 - penCrimForP0 - missP0 - noBodyPen + contP0;
+                cs.p1Score = effRingCrim * 12 + effCrimQuads * 14 + cs.innerCrimPts * 6 + cs.innerDarkPts * 4 + cs.innerContrast / 2 - penGoldForP1 - missP1 - noBodyPen + contP1;
                 candidates.push_back(cs);
             }
         }

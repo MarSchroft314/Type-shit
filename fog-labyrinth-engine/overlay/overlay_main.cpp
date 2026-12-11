@@ -563,6 +563,8 @@ struct OverlayApp {
     BoardObservation lastObs{};
     BoardObservation stableObs{};
     int stableCount = 0;
+    int misalignedTicks = 0;
+    std::chrono::steady_clock::time_point lastAutoSnapTp{};
     std::string lastCommittedSig;
     double lastCaptureMs = 0.0;
 
@@ -679,7 +681,10 @@ struct OverlayApp {
         curState.pathway[1] = static_cast<uint8_t>(DUEL_PATHWAYS[p1PathIdx]);
         fog::rebuildEdges(curState);
         stableCount = 0;
+        misalignedTicks = 0;
         selectedPvIdx = 0;
+        lastObs = BoardObservation{};
+        stableObs = BoardObservation{};
         lastCommittedSig.clear();
         {
             std::lock_guard<std::mutex> lk(infoMtx);
@@ -922,9 +927,22 @@ struct OverlayApp {
         BoardObservation obs = analyzeBoard(
             buf, H, curState.pR[0], curState.pC[0], curState.pR[1], curState.pC[1],
             DUEL_PATHWAYS[p0PathIdx] == fog::Pathway::GIANT,
-            DUEL_PATHWAYS[p1PathIdx] == fog::Pathway::GIANT);
+            DUEL_PATHWAYS[p1PathIdx] == fog::Pathway::GIANT,
+            stableObs.valid);
         const bool healthChanged = (obs.health != boardHealth);
         boardHealth = obs.health;
+        if (obs.health == BoardHealth::MISALIGNED) {
+            ++misalignedTicks;
+            const auto now = std::chrono::steady_clock::now();
+            const double sinceAutoMs = std::chrono::duration<double, std::milli>(now - lastAutoSnapTp).count();
+            if (misalignedTicks >= 6 && sinceAutoMs >= 3000.0) {
+                misalignedTicks = 0;
+                lastAutoSnapTp = now;
+                if (tryAutoSnapCorners(true) || tryAutoSnapCorners(false)) return;
+            }
+        } else {
+            misalignedTicks = 0;
+        }
         if (!obs.valid) {
             if (healthChanged && panelHwnd) InvalidateRect(panelHwnd, nullptr, FALSE);
             return;
@@ -932,6 +950,14 @@ struct OverlayApp {
         if (obs.dragPreviewDetected) {
             if (healthChanged && panelHwnd) InvalidateRect(panelHwnd, nullptr, FALSE);
             return;
+        }
+        if (stableObs.valid) {
+            const bool isStartPos = (obs.p0R == 10 && obs.p0C == 5 && obs.p1R == 0 && obs.p1C == 5 && obs.seals.empty());
+            if (!isStartPos &&
+                ((obs.p1R == fog::GRID_N - 1 && curState.pR[1] < 8) ||
+                 (obs.p0R == 0 && curState.pR[0] > 2))) {
+                return;
+            }
         }
 
         const std::string sig = observationSignature(obs);
@@ -1067,7 +1093,12 @@ struct OverlayApp {
                 break;
             case BTN_ANALYZE:
                 selectedPvIdx = 0;
+                stableObs = BoardObservation{};
+                lastCommittedSig.clear();
+                stableCount = 0;
+                onScanTick();
                 triggerSearch();
+                refreshWindows();
                 break;
             case BTN_PAUSE:
                 paused = !paused;
@@ -2069,6 +2100,10 @@ inline int runInteractiveOverlay() {
 
     SetTimer(app.overlayHwnd, TIMER_SCAN_ID, 150, nullptr);
     SetTimer(app.overlayHwnd, TIMER_TRACK_ID, 60, nullptr);
+    if (app.calibrated && !app.paused) {
+        app.lastAutoSnapTp = std::chrono::steady_clock::now();
+        app.tryAutoSnapCorners(true);
+    }
     app.refreshWindows();
 
     MSG msg;
