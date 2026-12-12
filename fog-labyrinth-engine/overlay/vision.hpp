@@ -182,7 +182,9 @@ inline bool isGoldSealPx(RGB px) {
 }
 
 inline bool isCrimsonSealPx(RGB px) {
-    return px.r >= 132 && (int(px.r) - int(px.g)) >= 52 && (int(px.r) - int(px.b)) >= 45;
+    return (px.r >= 132 && (int(px.r) - int(px.g)) >= 52 && (int(px.r) - int(px.b)) >= 45) ||
+           (px.r >= 66 && px.g <= 30 && px.b <= 48 &&
+            (int(px.r) - int(px.g)) >= 46 && (int(px.r) - int(px.b)) >= 32);
 }
 
 inline bool isGreenVinePx(RGB px) {
@@ -252,7 +254,8 @@ inline SegColor classifyEdgeSegment(const PixelBuffer& buf, const Homography& H,
 
 inline void groupLinearSegments(const SegColor segs[], int len, bool horizontal, int fixedIdx,
                                 std::vector<DetectedSeal>& out,
-                                bool allowGiant0 = false, bool allowGiant1 = false) {
+                                bool allowGiant0 = false, bool allowGiant1 = false,
+                                const bool* crossBreaks = nullptr) {
     int i = 0;
     while (i < len) {
         if (segs[i] != SegColor::GOLD && segs[i] != SegColor::CRIMSON) {
@@ -260,8 +263,8 @@ inline void groupLinearSegments(const SegColor segs[], int len, bool horizontal,
             continue;
         }
         const SegColor col = segs[i];
-        int j = i;
-        while (j < len && segs[j] == col) ++j;
+        int j = i + 1;
+        while (j < len && segs[j] == col && !(crossBreaks && crossBreaks[j - 1])) ++j;
         const int run = j - i;
         const int owner = (col == SegColor::GOLD) ? 0 : 1;
         const bool allowGiant = (owner == 0) ? allowGiant0 : allowGiant1;
@@ -355,12 +358,30 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
         }
     }
 
+    bool hCrossVertex[10][10]{};
+    for (const auto& ds : obs.seals) {
+        if (ds.shape == fog::SealShape::SEAL_H) {
+            if (ds.r >= 0 && ds.r < 10 && ds.c >= 0 && ds.c < 10) hCrossVertex[ds.r][ds.c] = true;
+        } else if (ds.shape == fog::SealShape::GIANT_H) {
+            for (int k = 0; k < 3 && ds.c + k < 10; ++k) {
+                if (ds.r >= 0 && ds.r < 10) hCrossVertex[ds.r][ds.c + k] = true;
+            }
+        }
+    }
+    if (obs.vineActive && obs.vineRow >= 0 && obs.vineRow < 10) {
+        for (int c = 0; c < 10; ++c) {
+            if (c != obs.vineGap && c + 1 != obs.vineGap) hCrossVertex[obs.vineRow][c] = true;
+        }
+    }
+
     SegColor vSeg[10][11]{};
     for (int c = 0; c < 10; ++c) {
         for (int r = 0; r < 11; ++r) {
             vSeg[c][r] = classifyEdgeSegment(buf, H, false, r, c);
         }
-        groupLinearSegments(vSeg[c], 11, false, c, obs.seals, allowGiant0, allowGiant1);
+        bool colBreaks[10]{};
+        for (int r = 0; r < 10; ++r) colBreaks[r] = hCrossVertex[r][c];
+        groupLinearSegments(vSeg[c], 11, false, c, obs.seals, allowGiant0, allowGiant1, colBreaks);
     }
 
     // Mark only confirmed multi-tile Seals (and active vine) so a glowing pawn ring never masks itself out

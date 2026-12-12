@@ -13,10 +13,12 @@ description: >-
 1. **Corner Canonicalization**: Always sort any 4 clicked corners clockwise (`TL -> TR -> BR -> BL`) via `canonicalizeCorners()` in `fit()` and `loadCalibration()`, and copy `H.corners` back into `calibCorners`.
 2. **Auto-Snap Clustering**: Use horizontal run clustering with `maxGap` and peak-row `>= 75%` median filtering in `autoSnapBoardCorners()` so Turn-1 starting pawns/step hints and off-window desktop icons do not split or skew goal-row bounds.
 3. **Board Health Guard**: Validate Row 0 Gold and Row 10 Crimson floor tiles in `countGoalTileRow()` without matching dark popup backgrounds (`lum < 46` must not count as a goal tile).
-4. **3D Seal Masking Before Pawn Detection**:
-   - Sample raised 3D horizontal Seals upward above grooves (`OFF_H = {-0.44..-0.08, 0.0}`) and vertical Seals on upper/mid segments (`T_V = {0.08..0.56}`).
+4. **3D Seal Masking & T-Junction Splitting Before Pawn Detection**:
+   - Sample raised 3D horizontal Seals upward above grooves (`OFF_H = {-0.44..-0.08, 0.0}`), including dark crimson front bevels (`R>=66, G<=30, B<=48, R-G>=46, R-B>=32`) exposed beneath pawns, and vertical Seals on upper/mid segments (`T_V = {0.08..0.56}`).
+   - Record horizontal crossing vertices in `hCrossVertex` and pass `colBreaks` into `groupLinearSegments()` for vertical Seals so vertical runs split cleanly at horizontal `T`-junctions instead of forming illegal `+` crosses.
    - Build `confirmedH`/`confirmedV` strictly from confirmed multi-tile `obs.seals` and active vines—never raw 1-segment `hSeg`/`vSeg`, which lets glowing pawn rings mask themselves out.
    - Mask all four adjacent Seal borders (`sealAbove` `v < r + 0.18`, `sealBelow` `v > r + 0.44`, `sealLeft` `u < c + 0.34`, `sealRight` `u > c + 0.66`) and disable `innerCrimPts` whenever `touchAnySeal` is true so bright 3D Crimson Seals never masquerade as a Rival pawn or bypass `noBodyPen`.
+   - Note interactive Mini-Board overrides: left-clicking grooves toggles legal 2-tile walls via `manualAddedSeals`/`manualRemovedSeals` (`applyManualSealEdits`) and `Sync Live` resets all manual edits cleanly.
 5. **Dimmed Pawns & Continuity Recovery**:
    - Keep aspect-matched outer ring radii `(RAD_U, RAD_V)` and thresholds covering dimmed off-turn gold (`R>=95, G>=78`) and dimmed offline crimson (`R>=46, R-G>=24, R-B>=10`).
    - Protect against Row-10 step-hint rings using `hasPawnBody` (`deepDarkPts >= 3 || cyanPts >= 4`) and `-600` impossible goal-row teleport guards, while keeping non-goal `hasPrev` continuity gentle (`+35 / +20 / -45`) so vision recovers immediately from stale tiles or Door jumps.

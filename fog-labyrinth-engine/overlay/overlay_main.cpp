@@ -88,6 +88,12 @@ struct DecoyKey {
     bool operator==(const DecoyKey& o) const { return r == o.r && c == o.c && horiz == o.horiz; }
 };
 
+struct ManualSeal {
+    int r = 0, c = 0;
+    bool horiz = true;
+    int owner = 0;
+};
+
 inline std::string getExeDir() {
     char buf[MAX_PATH]{};
     DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
@@ -264,6 +270,19 @@ inline fog::GameState buildStateFromObservation(const BoardObservation& obs,
     int twoTileCount[2] = {0, 0};
     auto pushSeal = [&](fog::SealShape sh, int r, int c, int owner) {
         if (st.sealCount >= fog::MAX_SEALS_LIST) return;
+        const bool isH = (sh == fog::SealShape::SEAL_H || sh == fog::SealShape::DECOY_H);
+        const bool isV = (sh == fog::SealShape::SEAL_V || sh == fog::SealShape::DECOY_V);
+        if (isH || isV) {
+            for (int idx = 0; idx < st.sealCount; ++idx) {
+                const auto& ex = st.sealList[idx];
+                if (!ex.active() || !ex.isTwoTile()) continue;
+                const auto esh = ex.getShape();
+                const bool exH = (esh == fog::SealShape::SEAL_H || esh == fog::SealShape::DECOY_H);
+                if (ex.r == r && ex.c == c) return; // blocks identical overlap & '+' crossing
+                if (isH && exH && ex.r == r && std::abs(int(ex.c) - c) <= 1) return;
+                if (isV && !exH && ex.c == c && std::abs(int(ex.r) - r) <= 1) return;
+            }
+        }
         if ((sh == fog::SealShape::SEAL_H || sh == fog::SealShape::SEAL_V) && isDecoyMarked(sh, r, c)) {
             sh = (sh == fog::SealShape::SEAL_H) ? fog::SealShape::DECOY_H : fog::SealShape::DECOY_V;
         }
@@ -597,18 +616,142 @@ struct OverlayApp {
     int hoverBtnId = BTN_NONE;
     Gdiplus::RectF miniBoardRect{}; // stored during renderPanel for Mini-Board drag/right-click hit-testing
 
-    // Mini-Board interactive pawn dragging & live override pinning
+    // Mini-Board interactive pawn dragging, wall editing, & live override pinning
     int draggingPawn = -1; // -1=none, 0=You(Gold), 1=Rival(Crimson)
     int dragHoverR = -1, dragHoverC = -1;
     bool manualPawnPin[2] = {false, false};
     int pinnedR[2] = {10, 0};
     int pinnedC[2] = {5, 5};
+    std::vector<ManualSeal> manualAddedSeals;
+    std::vector<DecoyKey> manualRemovedSeals;
+    bool hoverGrooveValid = false;
+    int hoverGrooveR = 0, hoverGrooveC = 0;
+    bool hoverGrooveHoriz = true;
 
     bool anyPawnPinned() const { return manualPawnPin[0] || manualPawnPin[1]; }
-    void clearPawnPins() {
+    bool anyManualWallEdit() const { return !manualAddedSeals.empty() || !manualRemovedSeals.empty(); }
+    bool anyManualEdit() const { return anyPawnPinned() || anyManualWallEdit(); }
+    void clearAllManualEdits() {
         manualPawnPin[0] = manualPawnPin[1] = false;
         draggingPawn = -1;
         dragHoverR = dragHoverC = -1;
+        manualAddedSeals.clear();
+        manualRemovedSeals.clear();
+        hoverGrooveValid = false;
+    }
+
+    void applyManualSealEdits(BoardObservation& obs) const {
+        if (!manualRemovedSeals.empty()) {
+            obs.seals.erase(
+                std::remove_if(obs.seals.begin(), obs.seals.end(), [&](const DetectedSeal& ds) {
+                    if (ds.shape != fog::SealShape::SEAL_H && ds.shape != fog::SealShape::SEAL_V) return false;
+                    const bool h = (ds.shape == fog::SealShape::SEAL_H);
+                    DecoyKey dk{ds.r, ds.c, h};
+                    return std::find(manualRemovedSeals.begin(), manualRemovedSeals.end(), dk) != manualRemovedSeals.end();
+                }),
+                obs.seals.end());
+        }
+        for (const auto& ms : manualAddedSeals) {
+            bool conflict = false;
+            for (const auto& ds : obs.seals) {
+                if (ds.shape != fog::SealShape::SEAL_H && ds.shape != fog::SealShape::SEAL_V) continue;
+                const bool dsh = (ds.shape == fog::SealShape::SEAL_H);
+                if (ds.r == ms.r && ds.c == ms.c) { conflict = true; break; }
+                if (ms.horiz && dsh && ds.r == ms.r && std::abs(ds.c - ms.c) <= 1) { conflict = true; break; }
+                if (!ms.horiz && !dsh && ds.c == ms.c && std::abs(ds.r - ms.r) <= 1) { conflict = true; break; }
+            }
+            if (!conflict) {
+                DetectedSeal ds{};
+                ds.shape = ms.horiz ? fog::SealShape::SEAL_H : fog::SealShape::SEAL_V;
+                ds.r = ms.r;
+                ds.c = ms.c;
+                ds.owner = ms.owner & 1;
+                obs.seals.push_back(ds);
+            }
+        }
+    }
+
+    bool findActiveTwoTileSeal(int r, int c, bool horiz) const {
+        for (int i = 0; i < curState.sealCount; ++i) {
+            const auto& se = curState.sealList[i];
+            if (!se.active() || !se.isTwoTile()) continue;
+            const auto sh = se.getShape();
+            const bool shH = (sh == fog::SealShape::SEAL_H || sh == fog::SealShape::DECOY_H);
+            if (se.r == r && se.c == c && shH == horiz) return true;
+        }
+        return false;
+    }
+
+    bool canPlaceManualSeal(int r, int c, bool horiz) const {
+        fog::GameState tmp = curState;
+        return horiz ? fog::canPlaceSealH(tmp, r, c) : fog::canPlaceSealV(tmp, r, c);
+    }
+
+    bool hitTestMiniBoardGroove(float x, float y, int& outR, int& outC, bool& outHoriz) const {
+        if (!miniBoardRect.Contains(x, y)) return false;
+        const float cellSz = miniBoardRect.Width / 11.0f;
+        const bool enemyFlip = (povMode == 2);
+        const float vx = (x - miniBoardRect.X) / cellSz;
+        const float vy = (y - miniBoardRect.Y) / cellSz;
+
+        const int vrH = std::clamp(static_cast<int>(std::round(vy)) - 1, 0, 9);
+        const int vcH = std::clamp(static_cast<int>(std::floor(vx - 0.5f)), 0, 9);
+        const float distH = std::abs(vy - (vrH + 1.0f));
+
+        const int vcV = std::clamp(static_cast<int>(std::round(vx)) - 1, 0, 9);
+        const int vrV = std::clamp(static_cast<int>(std::floor(vy - 0.5f)), 0, 9);
+        const float distV = std::abs(vx - (vcV + 1.0f));
+
+        if (std::min(distH, distV) > 0.34f) return false;
+        outHoriz = (distH <= distV);
+        if (outHoriz) {
+            outR = enemyFlip ? (9 - vrH) : vrH;
+            outC = enemyFlip ? (9 - vcH) : vcH;
+        } else {
+            outR = enemyFlip ? (9 - vrV) : vrV;
+            outC = enemyFlip ? (9 - vcV) : vcV;
+        }
+        return true;
+    }
+
+    void toggleManualSeal(int r, int c, bool horiz) {
+        if (r < 0 || r >= 10 || c < 0 || c >= 10) return;
+        for (auto it = manualAddedSeals.begin(); it != manualAddedSeals.end(); ++it) {
+            if (it->r == r && it->c == c && it->horiz == horiz) {
+                manualAddedSeals.erase(it);
+                selectedPvIdx = 0;
+                lastCommittedSig.clear();
+                applyOverridesAndReevaluate();
+                return;
+            }
+        }
+        if (findActiveTwoTileSeal(r, c, horiz)) {
+            DecoyKey dk{r, c, horiz};
+            if (std::find(manualRemovedSeals.begin(), manualRemovedSeals.end(), dk) == manualRemovedSeals.end()) {
+                manualRemovedSeals.push_back(dk);
+            }
+            selectedPvIdx = 0;
+            lastCommittedSig.clear();
+            applyOverridesAndReevaluate();
+            return;
+        }
+        DecoyKey dk{r, c, horiz};
+        auto remIt = std::find(manualRemovedSeals.begin(), manualRemovedSeals.end(), dk);
+        if (remIt != manualRemovedSeals.end()) {
+            manualRemovedSeals.erase(remIt);
+            selectedPvIdx = 0;
+            lastCommittedSig.clear();
+            applyOverridesAndReevaluate();
+            return;
+        }
+        if (canPlaceManualSeal(r, c, horiz)) {
+            manualAddedSeals.push_back(ManualSeal{r, c, horiz, (povMode == 2 ? 1 : 0)});
+            selectedPvIdx = 0;
+            lastCommittedSig.clear();
+            applyOverridesAndReevaluate();
+        } else {
+            refreshWindows();
+        }
     }
 
     void commitPawnDrag(int side, int r, int c) {
@@ -722,7 +865,7 @@ struct OverlayApp {
     void resetMatch() {
         engine.stop();
         engine.clearTT();
-        clearPawnPins();
+        clearAllManualEdits();
         manualPowerUsed[0] = false;
         manualPowerUsed[1] = false;
         manualLawOnRival = 0;
@@ -893,7 +1036,7 @@ struct OverlayApp {
     }
 
     void triggerSearch() {
-        if ((!calibrated && !anyPawnPinned()) || paused || calibrating || adjustingCorners) return;
+        if ((!calibrated && !anyManualEdit()) || paused || calibrating || adjustingCorners) return;
         if (fog::winnerOf(curState) != -1 || fog::bfsDist(curState, 0) >= 255 || fog::bfsDist(curState, 1) >= 255) {
             engine.stop();
             {
@@ -950,6 +1093,7 @@ struct OverlayApp {
             BoardObservation obs = stableObs.valid ? stableObs : lastObs;
             if (manualPawnPin[0]) { obs.p0R = pinnedR[0]; obs.p0C = pinnedC[0]; obs.p0Found = true; }
             if (manualPawnPin[1]) { obs.p1R = pinnedR[1]; obs.p1C = pinnedC[1]; obs.p1Found = true; }
+            applyManualSealEdits(obs);
             curState = buildStateFromObservation(
                 obs,
                 curState,
@@ -960,13 +1104,23 @@ struct OverlayApp {
                 manualPowerUsed[0],
                 manualPowerUsed[1]);
         } else {
-            curState.pathway[0] = static_cast<uint8_t>(DUEL_PATHWAYS[p0PathIdx]);
-            curState.pathway[1] = static_cast<uint8_t>(DUEL_PATHWAYS[p1PathIdx]);
-            curState.powerUsed[0] = manualPowerUsed[0] ? 1 : 0;
-            curState.powerUsed[1] = manualPowerUsed[1] ? 1 : 0;
-            curState.lawType[1] = static_cast<uint8_t>(manualLawOnRival);
-            curState.lawTurns[1] = manualLawOnRival > 0 ? 2 : 0;
-            fog::rebuildEdges(curState);
+            BoardObservation obs{};
+            obs.valid = true;
+            obs.p0R = manualPawnPin[0] ? pinnedR[0] : curState.pR[0];
+            obs.p0C = manualPawnPin[0] ? pinnedC[0] : curState.pC[0];
+            obs.p1R = manualPawnPin[1] ? pinnedR[1] : curState.pR[1];
+            obs.p1C = manualPawnPin[1] ? pinnedC[1] : curState.pC[1];
+            obs.p0Found = obs.p1Found = true;
+            applyManualSealEdits(obs);
+            curState = buildStateFromObservation(
+                obs,
+                curState,
+                DUEL_PATHWAYS[p0PathIdx],
+                DUEL_PATHWAYS[p1PathIdx],
+                decoySeals,
+                manualLawOnRival,
+                manualPowerUsed[0],
+                manualPowerUsed[1]);
         }
         triggerSearch();
         refreshWindows();
@@ -1024,6 +1178,7 @@ struct OverlayApp {
         }
         if (manualPawnPin[0]) { obs.p0R = pinnedR[0]; obs.p0C = pinnedC[0]; obs.p0Found = true; }
         if (manualPawnPin[1]) { obs.p1R = pinnedR[1]; obs.p1C = pinnedC[1]; obs.p1Found = true; }
+        applyManualSealEdits(obs);
         if (stableObs.valid) {
             const bool isStartPos = (obs.p0R == 10 && obs.p0C == 5 && obs.p1R == 0 && obs.p1C == 5 && obs.seals.empty());
             if (!isStartPos &&
@@ -1165,7 +1320,7 @@ struct OverlayApp {
                 refreshWindows();
                 break;
             case BTN_ANALYZE:
-                clearPawnPins();
+                clearAllManualEdits();
                 selectedPvIdx = 0;
                 stableObs = BoardObservation{};
                 lastCommittedSig.clear();
@@ -1175,7 +1330,7 @@ struct OverlayApp {
                 refreshWindows();
                 break;
             case BTN_UNPIN_PAWNS:
-                clearPawnPins();
+                clearAllManualEdits();
                 selectedPvIdx = 0;
                 stableObs = BoardObservation{};
                 lastCommittedSig.clear();
@@ -1514,13 +1669,14 @@ struct OverlayApp {
         drawRoundRect(g, Gdiplus::RectF(14, 120, PANEL_W - 28, 262), 8.0f, Gdiplus::Color(255, 44, 46, 70), 1.0f);
 
         const bool enemyFlip = (povMode == 2);
-        const bool pinnedAny = anyPawnPinned();
-        const bool hasAnalysis = calibrated || pinnedAny;
+        const bool manualAny = anyManualEdit();
+        const bool hasAnalysis = calibrated || manualAny;
         const int curWinner = fog::winnerOf(curState);
         std::wostringstream mbHdr;
-        if (pinnedAny) {
-            mbHdr << (enemyFlip ? L"ENEMY POV" : L"YOUR POV") << L"  |  PAWN PINNED";
-        } else if (!calibrated) mbHdr << L"MINI-BOARD: Drag pawns to test or Calibrate (F9)";
+        if (manualAny) {
+            mbHdr << (enemyFlip ? L"ENEMY POV" : L"YOUR POV")
+                  << (anyManualWallEdit() ? L"  |  BOARD EDITED" : L"  |  PAWN PINNED");
+        } else if (!calibrated) mbHdr << L"MINI-BOARD: Drag pawns, click grooves, or Calibrate (F9)";
         else if (paused) mbHdr << L"MINI-BOARD: PAUSED";
         else if (targetMinimized) mbHdr << L"MINI-BOARD: Game window minimized";
         else {
@@ -1531,9 +1687,9 @@ struct OverlayApp {
             }
         }
         drawTextClipped(g, mbHdr.str(), fSmall,
-                        Gdiplus::RectF(24, 125, pinnedAny ? (PANEL_W - 126.0f) : (PANEL_W - 48.0f), 18),
-                        pinnedAny ? cCyan : cMuted);
-        if (pinnedAny) {
+                        Gdiplus::RectF(24, 125, manualAny ? (PANEL_W - 126.0f) : (PANEL_W - 48.0f), 18),
+                        manualAny ? cCyan : cMuted);
+        if (manualAny) {
             addBtn(PANEL_W - 96.0f, 123.0f, 74.0f, 19.0f, L"Sync Live", BTN_UNPIN_PAWNS, true);
         }
 
@@ -1625,6 +1781,32 @@ struct OverlayApp {
                     Gdiplus::Pen dp(Gdiplus::Color(255, 233, 213, 255), 1.0f);
                     dp.SetDashStyle(Gdiplus::DashStyleDot);
                     g.DrawRectangle(&dp, sr);
+                }
+            }
+        }
+
+        // Groove Hover Preview (when adding/removing Mini-Board walls)
+        if (hoverGrooveValid && draggingPawn < 0) {
+            const bool exists = findActiveTwoTileSeal(hoverGrooveR, hoverGrooveC, hoverGrooveHoriz);
+            const bool legal = exists || canPlaceManualSeal(hoverGrooveR, hoverGrooveC, hoverGrooveHoriz);
+            if (legal) {
+                Gdiplus::RectF hr;
+                if (hoverGrooveHoriz) {
+                    const int vr = enemyFlip ? (9 - hoverGrooveR) : hoverGrooveR;
+                    const int vc = enemyFlip ? (9 - hoverGrooveC) : hoverGrooveC;
+                    hr = Gdiplus::RectF(bx + vc * cellSz + 1.0f, by + (vr + 1) * cellSz - 2.5f, 2.0f * cellSz - 2.0f, 5.0f);
+                } else {
+                    const int vr = enemyFlip ? (9 - hoverGrooveR) : hoverGrooveR;
+                    const int vc = enemyFlip ? (9 - hoverGrooveC) : hoverGrooveC;
+                    hr = Gdiplus::RectF(bx + (vc + 1) * cellSz - 2.5f, by + vr * cellSz + 1.0f, 5.0f, 2.0f * cellSz - 2.0f);
+                }
+                if (exists) {
+                    Gdiplus::Pen remPen(Gdiplus::Color(235, 251, 113, 133), 1.6f);
+                    remPen.SetDashStyle(Gdiplus::DashStyleDash);
+                    g.DrawRectangle(&remPen, hr);
+                } else {
+                    Gdiplus::SolidBrush addBr(Gdiplus::Color(150, 34, 211, 238));
+                    g.FillRectangle(&addBr, hr);
                 }
             }
         }
@@ -1941,7 +2123,7 @@ struct OverlayApp {
         addBtn(300, 688, 82, 28, L"Exit (F10)", BTN_EXIT, false, false, true);
 
         // Footer hint (722..740)
-        drawTextClipped(g, L"Drag pawns on Mini-Board to move  |  Right-click Seal = decoy", fSmall,
+        drawTextClipped(g, L"Drag pawns  |  Click groove = wall  |  Right-click = decoy", fSmall,
                         Gdiplus::RectF(14, 720, PANEL_W - 28, 18), cMuted, Gdiplus::StringAlignmentCenter);
     }
 
@@ -2145,14 +2327,40 @@ LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 return 0;
             }
+            bool needRepaint = false;
+            bool newHovG = false;
+            int gr = 0, gc = 0;
+            bool gHoriz = true;
+            if (g_app->miniBoardRect.Contains(x, y)) {
+                const auto& mr = g_app->miniBoardRect;
+                const float cellSz = mr.Width / 11.0f;
+                const bool enemyFlip = (g_app->povMode == 2);
+                auto pawnDist = [&](int side) -> float {
+                    const int vr = enemyFlip ? (10 - g_app->curState.pR[side]) : g_app->curState.pR[side];
+                    const int vc = enemyFlip ? (10 - g_app->curState.pC[side]) : g_app->curState.pC[side];
+                    return std::hypot(x - (mr.X + (vc + 0.5f) * cellSz), y - (mr.Y + (vr + 0.5f) * cellSz));
+                };
+                if (std::min(pawnDist(0), pawnDist(1)) > cellSz * 0.72f) {
+                    newHovG = g_app->hitTestMiniBoardGroove(x, y, gr, gc, gHoriz);
+                }
+            }
+            if (newHovG != g_app->hoverGrooveValid ||
+                (newHovG && (gr != g_app->hoverGrooveR || gc != g_app->hoverGrooveC || gHoriz != g_app->hoverGrooveHoriz))) {
+                g_app->hoverGrooveValid = newHovG;
+                g_app->hoverGrooveR = gr;
+                g_app->hoverGrooveC = gc;
+                g_app->hoverGrooveHoriz = gHoriz;
+                needRepaint = true;
+            }
             int hit = BTN_NONE;
             for (const auto& b : g_app->buttons) {
                 if (b.rect.Contains(x, y)) { hit = b.id; break; }
             }
             if (hit != g_app->hoverBtnId) {
                 g_app->hoverBtnId = hit;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                needRepaint = true;
             }
+            if (needRepaint) InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
 
@@ -2185,6 +2393,12 @@ LRESULT CALLBACK PanelWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     g_app->dragHoverC = g_app->curState.pC[side];
                     SetCapture(hwnd);
                     InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                int gr = 0, gc = 0;
+                bool gHoriz = true;
+                if (g_app->hitTestMiniBoardGroove(x, y, gr, gc, gHoriz)) {
+                    g_app->toggleManualSeal(gr, gc, gHoriz);
                     return 0;
                 }
             }
