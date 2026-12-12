@@ -406,16 +406,20 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
         for (int c = 0; c < fog::GRID_N; ++c) {
             CellScore cs{r, c, 0, 0, 0, 0, 0, 0, 0, 0};
             int minLum = 255, maxLum = 0;
+            const bool sealAbove = (r > 0 && confirmedH[r - 1][c]);
             const bool sealBelow = (r < 10 && confirmedH[r][c]);
             const bool sealLeft = (c > 0 && confirmedV[c - 1][r]);
             const bool sealRight = (c < 10 && confirmedV[c][r]);
+            const bool touchAnySeal = (sealAbove || sealBelow || sealLeft || sealRight);
             const double uMin = sealLeft ? 0.40 : 0.30;
             const double uMax = sealRight ? 0.60 : 0.70;
+            const double vMin = sealAbove ? 0.24 : (sealBelow ? 0.16 : 0.30);
+            const double vMax = sealBelow ? 0.42 : 0.70;
             int deepDarkPts = 0;
 
             // 5x5 inner disc; keep clear of raised horizontal & vertical Seals along tile borders
             for (int dy = 0; dy < 5; ++dy) {
-                const double v = sealBelow ? (r + 0.18 + dy * 0.075) : (r + 0.30 + dy * 0.10);
+                const double v = r + vMin + (dy / 4.0) * (vMax - vMin);
                 for (int dx = 0; dx < 5; ++dx) {
                     const double u = c + uMin + (dx / 4.0) * (uMax - uMin);
                     const Pt2 pt = H.boardToScreen(u, v);
@@ -426,7 +430,7 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                     if (lum < 48) cs.innerDarkPts += 1;
                     if (lum <= 32) ++deepDarkPts;
                     if (px.b >= 145 && px.g >= 135) cs.cyanPts += 1;
-                    if (px.r >= 135 && (int(px.r) - int(px.g)) >= 55 && (int(px.r) - int(px.b)) >= 65) {
+                    if (!touchAnySeal && px.r >= 135 && (int(px.r) - int(px.g)) >= 55 && (int(px.r) - int(px.b)) >= 65) {
                         cs.innerCrimPts += 1;
                     }
                 }
@@ -443,7 +447,8 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                     const double ang = (PI2 * k) / 16.0;
                     const double u = c + 0.5 + RAD_U[ri] * std::cos(ang);
                     const double v = r + 0.5 + RAD_V[ri] * std::sin(ang);
-                    if ((sealBelow && v > r + 0.50) ||
+                    if ((sealBelow && v > r + 0.44) ||
+                        (sealAbove && v < r + 0.18) ||
                         (sealRight && u > c + 0.66) ||
                         (sealLeft && u < c + 0.34)) {
                         continue;
@@ -490,13 +495,13 @@ inline BoardObservation analyzeBoard(const PixelBuffer& buf, const Homography& H
                 const int dP1 = std::abs(r - prevP1R) + std::abs(c - prevP1C);
                 int contP0 = 0, contP1 = 0;
                 if (hasPrev) {
-                    if (dP0 == 0) contP0 = 65;
-                    else if (dP0 <= 2) contP0 = 45;
-                    else if (dP0 >= 4) contP0 = -180;
+                    if (dP0 == 0) contP0 = 35;
+                    else if (dP0 <= 2) contP0 = 20;
+                    else if (dP0 >= 4) contP0 = -45;
 
-                    if (dP1 == 0) contP1 = 65;
-                    else if (dP1 <= 2) contP1 = 45;
-                    else if (dP1 >= 4) contP1 = -180;
+                    if (dP1 == 0) contP1 = 35;
+                    else if (dP1 <= 2) contP1 = 20;
+                    else if (dP1 >= 4) contP1 = -45;
 
                     if (prevP0R > 2 && r == 0) contP0 -= 600;
                     if (prevP1R < 8 && r == fog::GRID_N - 1) contP1 -= 600;

@@ -27,7 +27,8 @@ powershell -ExecutionPolicy Bypass -File .\start_overlay.ps1
 - **`Adjust`**: Drag any of the 4 corner handles 1–2px live over the `11×11` grid
 - **3D Vision & Pawn Continuity Lock**: Auto-snaps corners on startup (and self-heals misalignment), samples raised 3D horizontal Seals above the groove, tracks dimmed offline & active crimson rings with temporal pawn continuity + Row-10 step-hint immunity, ignores mid-drag Seal bars, and distinguishes 2-tile vs. Giant 4-tile Seals
 - **Stockfish-Style `Your POV` + `Live (Inf)` + Clickable PV Lines**: Starts in **`Your POV`** with continuous **`Live (Inf)`** iterative deepening (or **`3.5s`** / **`5.0s`**), `depth >= 4` arrow stabilization, `Win N`/`Loss N` mate scores, and **clickable `#1/#2/#3` PV rows** to preview any candidate line right on the board
-- **`POV: Auto | Your POV | Enemy POV`**: Flip the live Spirit-Vision Mini-Board 180° and inspect either Your best move or Enemy's best counter/threat
+- **`POV: Auto | Your POV | Enemy POV` & Clear Threat Banners**: Flip the live Spirit-Vision Mini-Board 180° and inspect either Your best move or Enemy's best counter/threat, with explicit **`ENEMY 1 STEP FROM WIN!`** / **`ENEMY WINNING`** crimson alerts when the rival leads
+- **Interactive Mini-Board Pawn Dragging**: Left-click and drag Rival's (Crimson) or Your (Gold) pawn directly on the `11×11` Mini-Board to any open tile to pin it and immediately run live engine analysis; click **`Sync Live`** (or right-click the pinned pawn / press **`F6`** or **`F5`**) to resume live screen tracking
 - **Power / Law / Decoy / Rec Overrides**: Click `My Pwr`, `Opp Pwr`, or `Law` on the panel, Right-click any Seal on the Mini-Board to mark a `Spectator` decoy, and toggle **`Rec: ON/OFF`** if you want screen recordings/OBS to capture the board arrows
 - **`#2 Arrow: ON/OFF`**, **`Grid` (`F4`)**, **`Analyze` (`F6`)**, **`Pause` (`F8`)**, **`Reset` (`F5`)**, **`Exit` (`F10`)**
 
