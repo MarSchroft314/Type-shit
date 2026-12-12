@@ -67,7 +67,7 @@ All 12 Duel-legal Pathways (once per match, uses the player's turn) are modeled 
 ### Launch Live Native Overlay (Recommended — Zero Manual Clicking)
 
 `overlay/fog_overlay.exe` is a standalone dual-window Windows app (`Win32` + `GDI+`) with the C++20 engine embedded in-process:
-- **Draggable Control Panel (`396×744`, spawns on right side of screen)**: Live **`BOARD OK` / `COVERED` / `CHECK ALIGN`** health badge (freezes the board when Duel Chat or a popup covers it), **`Calibrate` | `Auto-Snap` | `Adjust` | `Grid`**, **`POV: Auto | Your POV | Enemy POV`** (defaults to **`Your POV`** + **`Live (Inf)`** continuous Stockfish-style deepening), **`depth >= 4` arrow stabilization**, **`11×11` Mini-Board with Spirit Vision paths, drag-to-move pawns & click-to-toggle walls** (drag Your Gold or Rival's Crimson pawn to any open tile, click any groove between squares to add/remove a 2-tile Seal, then click **`Sync Live`**, right-click a pinned pawn, or press **`F6`** / **`F5`** to unlock live tracking), clear **`ENEMY WINNING` / `ENEMY 1 STEP FROM WIN!`** threat banners, **`clickable Top 3 PV lines`**, Pathway & Power/Law overrides (`My Pwr`, `Opp Pwr`, `Law`), Right-Click Seal decoy toggle, **`#2` Arrow**, and **`Rec: ON/OFF`** capture-visibility toggle.
+- **Draggable Control Panel (`396×744`, spawns on right side of screen)**: Live **`BOARD OK` / `COVERED` / `CHECK ALIGN`** health badge (freezes the board when Duel Chat or a popup covers it), **`Calibrate` | `Auto-Snap` | `Adjust` | `Vision (F4)`**, **`POV: Auto | Your POV | Enemy POV`** (defaults to **`Your POV`** + **`Live (Inf)`** continuous Stockfish-style deepening), **`depth >= 4` arrow stabilization**, **`11×11` Mini-Board with Spirit Vision paths, drag-to-move pawns & click-to-toggle walls** (drag Your Gold or Rival's Crimson pawn to any open tile, click any groove between squares to add/remove a 2-tile Seal, then click **`Sync Live`**, right-click a pinned pawn, or press **`Refresh (F6)`** / **`Reset (F5)`** to unlock live tracking), instant **`Refresh (F6)`** (forces fresh immediate scan + 1.8 s in-board overlay flash showing all detected Seals, pawns, and shortest paths directly over the 3D board), **`Vision (F4)`** persistent in-board visualization toggle, clear **`ENEMY WINNING` / `ENEMY 1 STEP FROM WIN!`** threat banners, **`clickable Top 3 PV lines`**, Pathway & Power/Law overrides (`My Pwr`, `Opp Pwr`, `Law`), Right-Click Seal decoy toggle, **`#2` Arrow**, and **`Rec: ON/OFF`** capture-visibility toggle.
 - **Window-Locked Board Overlay**: Automatically tracks the target window (`MuMu`, `scrcpy`, `Phone Link`, etc.) if moved/resized/minimized, auto-runs **`Auto-Snap`** on startup (and auto-heals drift), calibrates corners in any click order, uses 3D horizontal Seal height sampling + dimmed/active crimson pawn continuity locking (immune to Row-10 step-hint circles & Seal clusters), filters mid-drag previews, and projects **`#1` (Cyan/Crimson) + `#2` (Violet)** arrows & tilted Seal bars directly onto the 3D board.
 
 ```powershell
@@ -88,9 +88,9 @@ powershell -ExecutionPolicy Bypass -File .\start_overlay.ps1
 
 #### Overlay Hotkeys (Optional Global Shortcuts)
 - **`F9`**: Calibrate 4 board corners (`Right-Click` or `Esc` to cancel)
-- **`F4`**: Toggle warped `11×11` Debug Grid
+- **`F4`**: Toggle persistent **`Vision (F4)`** in-board visualization (draws all detected Gold/Crimson/Decoy walls, Mother vines, pawn rings, and Spirit Vision shortest paths directly over the 3D game board)
 - **`F7`** / **`Shift+F7`**: Cycle Your Pathway / Rival Pathway
-- **`F6`** / **`Shift+F6`**: Force Your POV / Enemy Threat Analysis
+- **`F6`** / **`Shift+F6`**: Instant **`Refresh (F6)`** (fresh scan + clears stale state + 1.8 s in-board wall flash) in Your POV / Enemy POV
 - **`F8`**: Pause / Resume live scanning & overlay
 - **`F5`**: Reset match state
 - **`F10`**: Exit overlay

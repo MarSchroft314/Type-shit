@@ -599,8 +599,17 @@ struct OverlayApp {
     int stableCount = 0;
     int misalignedTicks = 0;
     std::chrono::steady_clock::time_point lastAutoSnapTp{};
+    std::chrono::steady_clock::time_point lastRefreshTp{};
+    bool hasRefreshFlash = false;
     std::string lastCommittedSig;
     double lastCaptureMs = 0.0;
+
+    bool refreshFlashActive() const {
+        if (!hasRefreshFlash) return false;
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - lastRefreshTp).count();
+        return ms < 1800.0;
+    }
 
     fog::SearchEngine engine;
     std::mutex infoMtx;
@@ -942,7 +951,7 @@ struct OverlayApp {
             computeRelativeFromTarget();
             saveCurrentCalib();
             lastCommittedSig.clear();
-            onScanTick();
+            onScanTick(true);
             triggerSearch();
         }
         refreshWindows();
@@ -991,7 +1000,7 @@ struct OverlayApp {
         lastCommittedSig.clear();
         stableCount = 0;
         selectedPvIdx = 0;
-        onScanTick();
+        onScanTick(true);
         triggerSearch();
         refreshWindows();
         return true;
@@ -1027,7 +1036,7 @@ struct OverlayApp {
                     lastCommittedSig.clear();
                     stableCount = 0;
                     selectedPvIdx = 0;
-                    onScanTick();
+                    onScanTick(true);
                     triggerSearch();
                 }
             }
@@ -1126,8 +1135,35 @@ struct OverlayApp {
         refreshWindows();
     }
 
-    void onScanTick() {
-        if (!calibrated || calibrating || adjustingCorners || paused || targetMinimized) return;
+    void forceRefreshBoard(bool keepManualEdits = false) {
+        paused = false;
+        if (!keepManualEdits) clearAllManualEdits();
+        selectedPvIdx = 0;
+        engine.clearTT();
+        stableObs = BoardObservation{};
+        lastObs = BoardObservation{};
+        lastCommittedSig.clear();
+        stableCount = 0;
+        if (calibrated) syncCornersFromTargetWindow(true);
+        lastRefreshTp = std::chrono::steady_clock::now();
+        hasRefreshFlash = true;
+        if (!calibrated) {
+            if (!tryAutoSnapCorners(true)) {
+                tryAutoSnapCorners(false);
+            }
+        } else {
+            onScanTick(true);
+        }
+        triggerSearch();
+        refreshWindows();
+    }
+
+    void onScanTick(bool forceImmediate = false) {
+        if (!forceImmediate && hasRefreshFlash && !refreshFlashActive()) {
+            hasRefreshFlash = false;
+            refreshWindows();
+        }
+        if (!calibrated || calibrating || adjustingCorners || targetMinimized || (!forceImmediate && paused)) return;
 
         int minX, minY, maxX, maxY;
         H.boundingBox(minX, minY, maxX, maxY, 12);
@@ -1149,21 +1185,28 @@ struct OverlayApp {
         const auto t1 = std::chrono::steady_clock::now();
         lastCaptureMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
+        const bool usePrev = (!forceImmediate && stableObs.valid);
         BoardObservation obs = analyzeBoard(
             buf, H, curState.pR[0], curState.pC[0], curState.pR[1], curState.pC[1],
             DUEL_PATHWAYS[p0PathIdx] == fog::Pathway::GIANT,
             DUEL_PATHWAYS[p1PathIdx] == fog::Pathway::GIANT,
-            stableObs.valid);
+            usePrev);
         const bool healthChanged = (obs.health != boardHealth);
         boardHealth = obs.health;
         if (obs.health == BoardHealth::MISALIGNED) {
-            ++misalignedTicks;
-            const auto now = std::chrono::steady_clock::now();
-            const double sinceAutoMs = std::chrono::duration<double, std::milli>(now - lastAutoSnapTp).count();
-            if (misalignedTicks >= 6 && sinceAutoMs >= 3000.0) {
+            if (forceImmediate) {
                 misalignedTicks = 0;
-                lastAutoSnapTp = now;
+                lastAutoSnapTp = std::chrono::steady_clock::now();
                 if (tryAutoSnapCorners(true) || tryAutoSnapCorners(false)) return;
+            } else {
+                ++misalignedTicks;
+                const auto now = std::chrono::steady_clock::now();
+                const double sinceAutoMs = std::chrono::duration<double, std::milli>(now - lastAutoSnapTp).count();
+                if (misalignedTicks >= 6 && sinceAutoMs >= 3000.0) {
+                    misalignedTicks = 0;
+                    lastAutoSnapTp = now;
+                    if (tryAutoSnapCorners(true) || tryAutoSnapCorners(false)) return;
+                }
             }
         } else {
             misalignedTicks = 0;
@@ -1172,14 +1215,14 @@ struct OverlayApp {
             if (healthChanged && panelHwnd) InvalidateRect(panelHwnd, nullptr, FALSE);
             return;
         }
-        if (obs.dragPreviewDetected) {
+        if (obs.dragPreviewDetected && !forceImmediate) {
             if (healthChanged && panelHwnd) InvalidateRect(panelHwnd, nullptr, FALSE);
             return;
         }
         if (manualPawnPin[0]) { obs.p0R = pinnedR[0]; obs.p0C = pinnedC[0]; obs.p0Found = true; }
         if (manualPawnPin[1]) { obs.p1R = pinnedR[1]; obs.p1C = pinnedC[1]; obs.p1Found = true; }
         applyManualSealEdits(obs);
-        if (stableObs.valid) {
+        if (!forceImmediate && stableObs.valid) {
             const bool isStartPos = (obs.p0R == 10 && obs.p0C == 5 && obs.p1R == 0 && obs.p1C == 5 && obs.seals.empty());
             if (!isStartPos &&
                 ((!manualPawnPin[1] && obs.p1R == fog::GRID_N - 1 && curState.pR[1] < 8) ||
@@ -1189,14 +1232,17 @@ struct OverlayApp {
         }
 
         const std::string sig = observationSignature(obs);
-        if (sig == observationSignature(lastObs)) {
+        if (forceImmediate) {
+            lastObs = obs;
+            stableCount = 3;
+        } else if (sig == observationSignature(lastObs)) {
             ++stableCount;
         } else {
             lastObs = obs;
             stableCount = 1;
         }
 
-        if (stableCount >= 3 && sig != lastCommittedSig) {
+        if (forceImmediate || (stableCount >= 3 && sig != lastCommittedSig)) {
             fog::GameState nextSt = buildStateFromObservation(
                 obs, curState, DUEL_PATHWAYS[p0PathIdx], DUEL_PATHWAYS[p1PathIdx],
                 decoySeals, manualLawOnRival, manualPowerUsed[0], manualPowerUsed[1]);
@@ -1320,24 +1366,10 @@ struct OverlayApp {
                 refreshWindows();
                 break;
             case BTN_ANALYZE:
-                clearAllManualEdits();
-                selectedPvIdx = 0;
-                stableObs = BoardObservation{};
-                lastCommittedSig.clear();
-                stableCount = 0;
-                onScanTick();
-                triggerSearch();
-                refreshWindows();
+                forceRefreshBoard(false);
                 break;
             case BTN_UNPIN_PAWNS:
-                clearAllManualEdits();
-                selectedPvIdx = 0;
-                stableObs = BoardObservation{};
-                lastCommittedSig.clear();
-                stableCount = 0;
-                onScanTick();
-                triggerSearch();
-                refreshWindows();
+                forceRefreshBoard(false);
                 break;
             case BTN_PAUSE:
                 paused = !paused;
@@ -1501,14 +1533,62 @@ struct OverlayApp {
                     g.FillEllipse(&cBr, float(calibCorners[i].x - 2.5f), float(calibCorners[i].y - 2.5f), 5.0f, 5.0f);
                 }
 
-                if (showDebugGrid) {
-                    Gdiplus::Pen gridPen(Gdiplus::Color(115, 34, 211, 238), 1.0f);
+                if (showDebugGrid || refreshFlashActive()) {
+                    Gdiplus::Pen gridPen(Gdiplus::Color(showDebugGrid ? 95 : 70, 34, 211, 238), 1.0f);
                     for (int i = 0; i <= 11; ++i) {
                         Pt2 a = H.boardToScreen(0, i), b = H.boardToScreen(11, i);
                         g.DrawLine(&gridPen, float(a.x), float(a.y), float(b.x), float(b.y));
                         Pt2 c = H.boardToScreen(i, 0), d = H.boardToScreen(i, 11);
                         g.DrawLine(&gridPen, float(c.x), float(c.y), float(d.x), float(d.y));
                     }
+
+                    // Detected active Seals directly on the live 3D board
+                    for (int i = 0; i < curState.sealCount; ++i) {
+                        const auto& se = curState.sealList[i];
+                        if (!se.active()) continue;
+                        const bool isDec = se.isDecoy();
+                        const Gdiplus::Color fillCol = isDec
+                            ? Gdiplus::Color(90, 168, 85, 247)
+                            : (se.owner() == 0 ? Gdiplus::Color(95, 234, 179, 8) : Gdiplus::Color(95, 225, 29, 72));
+                        const Gdiplus::Color strokeCol = isDec
+                            ? Gdiplus::Color(235, 216, 180, 254)
+                            : (se.owner() == 0 ? Gdiplus::Color(235, 250, 204, 21) : Gdiplus::Color(235, 251, 113, 133));
+                        const auto sh = se.getShape();
+                        if (sh == fog::SealShape::SEAL_H || sh == fog::SealShape::GIANT_H || sh == fog::SealShape::DECOY_H) {
+                            const int span = (sh == fog::SealShape::GIANT_H) ? 4 : 2;
+                            drawWarpedRect(g, se.c + 0.06, se.r + 0.92, se.c + span - 0.06, se.r + 1.08, fillCol, strokeCol);
+                        } else {
+                            const int span = (sh == fog::SealShape::GIANT_V) ? 4 : 2;
+                            drawWarpedRect(g, se.c + 0.92, se.r + 0.06, se.c + 1.08, se.r + span - 0.06, fillCol, strokeCol);
+                        }
+                    }
+
+                    // Mother Vine directly on board
+                    if (curState.vines[0].active) {
+                        for (int vc = 0; vc < 11; ++vc) {
+                            if (vc == curState.vines[0].gap) continue;
+                            drawWarpedRect(g, vc + 0.06, curState.vines[0].r + 0.93, vc + 0.94, curState.vines[0].r + 1.07,
+                                           Gdiplus::Color(110, 16, 185, 129), Gdiplus::Color(235, 110, 231, 183));
+                        }
+                    }
+
+                    // Spirit Vision shortest paths directly on the live 3D board
+                    auto drawBoardShortestPath = [&](int side, Gdiplus::Color col, double off) {
+                        auto path = fog::extractShortestPath(curState, side);
+                        if (path.size() < 2) return;
+                        Gdiplus::Pen spPen(col, 2.2f);
+                        spPen.SetDashStyle(Gdiplus::DashStyleDot);
+                        std::vector<Gdiplus::PointF> pts;
+                        pts.reserve(path.size());
+                        for (const auto& cell : path) {
+                            Pt2 pt = H.boardToScreen(cell.second + 0.5 + off, cell.first + 0.5 + off);
+                            pts.emplace_back(float(pt.x), float(pt.y));
+                        }
+                        g.DrawLines(&spPen, pts.data(), static_cast<INT>(pts.size()));
+                    };
+                    drawBoardShortestPath(0, Gdiplus::Color(190, 250, 204, 21), -0.04);
+                    drawBoardShortestPath(1, Gdiplus::Color(190, 251, 113, 133), 0.04);
+
                     Pt2 p0 = H.boardToScreen(curState.pC[0] + 0.5, curState.pR[0] + 0.5);
                     Pt2 p1 = H.boardToScreen(curState.pC[1] + 0.5, curState.pR[1] + 0.5);
                     Gdiplus::Pen gPen(Gdiplus::Color(255, 250, 204, 21), 2.5f);
@@ -1653,11 +1733,11 @@ struct OverlayApp {
         }
         addBtn(PANEL_W - 36, 7, 26, 24, L"", BTN_CLOSE, false, false, true, true);
 
-        // Row 1: Calibration + Auto-Snap + Adjust + Grid (48..76)
+        // Row 1: Calibration + Auto-Snap + Adjust + Vision (48..76)
         addBtn(14, 48, 116, 28, L"Calibrate (F9)", BTN_CALIBRATE, false, !calibrated, false);
         addBtn(135, 48, 84, 28, L"Auto-Snap", BTN_AUTOSNAP);
         addBtn(224, 48, 76, 28, adjustingCorners ? L"Done" : L"Adjust", BTN_ADJUST, adjustingCorners);
-        addBtn(305, 48, 77, 28, L"Grid (F4)", BTN_GRID, showDebugGrid);
+        addBtn(305, 48, 77, 28, L"Vision (F4)", BTN_GRID, showDebugGrid);
 
         // Row 2: POV Switcher (84..112)
         addBtn(14, 84, 118, 26, L"POV: Auto", BTN_POV_AUTO, povMode == 0);
@@ -1671,24 +1751,36 @@ struct OverlayApp {
         const bool enemyFlip = (povMode == 2);
         const bool manualAny = anyManualEdit();
         const bool hasAnalysis = calibrated || manualAny;
+        const bool flashNow = refreshFlashActive();
         const int curWinner = fog::winnerOf(curState);
+        int activeSeals = 0;
+        for (int i = 0; i < curState.sealCount; ++i) {
+            if (curState.sealList[i].active()) ++activeSeals;
+        }
         std::wostringstream mbHdr;
+        const Gdiplus::SolidBrush* mbHdrBr = &cMuted;
         if (manualAny) {
             mbHdr << (enemyFlip ? L"ENEMY POV" : L"YOUR POV")
                   << (anyManualWallEdit() ? L"  |  BOARD EDITED" : L"  |  PAWN PINNED");
+            mbHdrBr = &cCyan;
         } else if (!calibrated) mbHdr << L"MINI-BOARD: Drag pawns, click grooves, or Calibrate (F9)";
         else if (paused) mbHdr << L"MINI-BOARD: PAUSED";
         else if (targetMinimized) mbHdr << L"MINI-BOARD: Game window minimized";
-        else {
-            mbHdr << (enemyFlip ? L"ENEMY POV (180 deg)" : L"YOUR POV")
-                  << L"  |  Vision " << std::round((lastCaptureMs + stableObs.visionMs) * 10.0) / 10.0 << L" ms";
+        else if (flashNow) {
+            mbHdr << (enemyFlip ? L"ENEMY POV" : L"YOUR POV")
+                  << L"  |  REFRESHED (" << activeSeals << L" walls)";
+            mbHdrBr = &cGreen;
+        } else {
+            mbHdr << (enemyFlip ? L"ENEMY POV" : L"YOUR POV")
+                  << L"  |  " << activeSeals << L" walls"
+                  << L"  |  " << std::round((lastCaptureMs + stableObs.visionMs) * 10.0) / 10.0 << L" ms";
             if (hasRel && !targetTitle.empty()) {
                 mbHdr << L"  |  " << utf8ToWide(targetTitle);
             }
         }
         drawTextClipped(g, mbHdr.str(), fSmall,
                         Gdiplus::RectF(24, 125, manualAny ? (PANEL_W - 126.0f) : (PANEL_W - 48.0f), 18),
-                        manualAny ? cCyan : cMuted);
+                        *mbHdrBr);
         if (manualAny) {
             addBtn(PANEL_W - 96.0f, 123.0f, 74.0f, 19.0f, L"Sync Live", BTN_UNPIN_PAWNS, true);
         }
@@ -2117,7 +2209,7 @@ struct OverlayApp {
         addBtn(296, 654, 86, 25, recordOverlayVisible ? L"Rec: ON" : L"Rec: OFF", BTN_RECORD_TOGGLE, recordOverlayVisible);
 
         // Action Buttons (688..718)
-        addBtn(14, 688, 92, 28, L"Analyze (F6)", BTN_ANALYZE);
+        addBtn(14, 688, 92, 28, L"Refresh (F6)", BTN_ANALYZE);
         addBtn(112, 688, 90, 28, paused ? L"Resume (F8)" : L"Pause (F8)", BTN_PAUSE, paused);
         addBtn(208, 688, 86, 28, L"Reset (F5)", BTN_RESET);
         addBtn(300, 688, 82, 28, L"Exit (F10)", BTN_EXIT, false, false, true);
@@ -2208,13 +2300,11 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case HK_PATHWAY_P1: g_app->handleCommand(BTN_PATH_P1); break;
                 case HK_ANALYZE_P0:
                     g_app->povMode = 1;
-                    g_app->triggerSearch();
-                    g_app->refreshWindows();
+                    g_app->forceRefreshBoard(false);
                     break;
                 case HK_ANALYZE_THREAT:
                     g_app->povMode = 2;
-                    g_app->triggerSearch();
-                    g_app->refreshWindows();
+                    g_app->forceRefreshBoard(false);
                     break;
                 case HK_RESET: g_app->resetMatch(); break;
                 case HK_DEBUG_GRID: g_app->handleCommand(BTN_GRID); break;
