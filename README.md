@@ -71,9 +71,16 @@ All 12 Duel-legal Pathways (once per match, uses the player's turn) are modeled 
 - **Window-Locked Board Overlay**: Automatically tracks the target window (`MuMu`, `scrcpy`, `Phone Link`, etc.) if moved/resized/minimized, auto-runs **`Auto-Snap`** on startup (and auto-heals drift), calibrates corners in any click order, uses 3D horizontal Seal height sampling + dimmed/active crimson pawn continuity locking (immune to Row-10 step-hint circles & Seal clusters), filters mid-drag previews, and projects **`#1` (Cyan/Crimson) + `#2` (Violet)** arrows & tilted Seal bars directly onto the 3D board.
 
 ```powershell
-cd fog-labyrinth-engine
-.\start_overlay.ps1
+cd "C:\Users\ASUS TUF\fog-labyrinth-engine"
+powershell -ExecutionPolicy Bypass -File .\start_overlay.ps1
 ```
+
+#### Step-by-Step: How It Functionally Runs
+1. **Launch & Startup Auto-Snap**: Running `start_overlay.ps1` starts `overlay/fog_overlay.exe`, which creates a transparent click-through overlay over the screen plus a draggable Control Panel on the right work area, loads `calibration.json`, locks onto the game window (`MuMu`, `scrcpy`, `Phone Link`), and runs **`Auto-Snap`** to lock the 4 trapezoid corners to the Top Gold & Bottom Crimson outer tile edges.
+2. **150 ms Screen Capture & Board Health Guard**: Every 150 ms it captures only the calibrated board bounding box via Win32 GDI and validates Row 0 Gold and Row 10 Crimson goal tiles (`BOARD OK` / `COVERED` / `CHECK ALIGN`). Popups like **Duel Chat** freeze the last valid board state, while persistent misalignment auto-triggers `Auto-Snap`.
+3. **Sub-2 ms 3D Vision Parsing**: Maps normalized `(u, v)` coordinates with an 8-DOF projective homography, samples raised 3D horizontal Seals above grooves & vertical Seals first to build `confirmedH`/`confirmedV` masks, detects bright & dimmed pawns using aspect-matched `(RAD_U, RAD_V)` rings + Row-10 step-hint immunity + temporal continuity lock, and ignores mid-drag preview bars.
+4. **Multi-Core C++20 Engine Search**: Commits stable board transitions after 3 frames and runs 8-thread Lazy SMP PVS + 64 MB incremental Zobrist Transposition Table search in continuous **`Live (Inf)`** mode, waiting until `depth >= 4` before updating arrows so shallow moves never flicker.
+5. **Live Overlay & Interactive Controls**: Projects **`#1`** (Cyan/Crimson) and **`#2`** (Violet) arrows or tilted Seal bars onto the 3D board, supports clickable **`#1`/`#2`/`#3` PV rows**, **`Your POV` / `POV: Auto` / `Enemy POV`**, Pathway/Power/Law/Decoy overrides, and **`Rec: ON/OFF`** capture visibility.
 
 1. Click **`Calibrate (F9)`** (or press **`F9`**) and click the **4 outer corners** of the `11×11` tile grid in **any order** — **`Auto-Snap`** automatically refines them to the exact outer edges of the top Gold and bottom Crimson rows (or click **`Auto-Snap`** anytime if your saved calibration drifts).
 2. Click **`Adjust`** anytime to drag any corner handle 1–2 pixels live while viewing the `11×11` cyan grid.
@@ -88,10 +95,14 @@ cd fog-labyrinth-engine
 - **`F5`**: Reset match state
 - **`F10`**: Exit overlay
 
-To rebuild `fog_overlay.exe` from source:
+To rebuild `fog_overlay.exe` from source, or automatically sync local edits (excluding `calibration.json`) and push to GitHub:
 
 ```powershell
-.\build_overlay.ps1
+# Rebuild overlay from source
+powershell -ExecutionPolicy Bypass -File .\build_overlay.ps1
+
+# Auto-sync local edits (excluding calibration.json) and push to origin/main
+powershell -ExecutionPolicy Bypass -File .\push_github.ps1 -Message "Your commit note"
 ```
 
 ---

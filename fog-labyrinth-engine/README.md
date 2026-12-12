@@ -11,8 +11,16 @@ A standalone, multi-threaded C++20 analysis engine (Alpha-Beta + PVS + RFP + Raz
 Standalone dual-window app (spawns cleanly on the right side of your screen; locks onto MuMu / `scrcpy` / Phone Link even when moved or resized):
 
 ```powershell
-.\start_overlay.ps1
+cd "C:\Users\ASUS TUF\fog-labyrinth-engine"
+powershell -ExecutionPolicy Bypass -File .\start_overlay.ps1
 ```
+
+#### Step-by-Step: How It Functionally Runs
+1. **Launch & Startup Auto-Snap**: `start_overlay.ps1` launches `overlay\fog_overlay.exe`, spawning the click-through screen overlay + right-side Control Panel, loading `calibration.json`, locking onto the game window (`MuMu`, `scrcpy`, `Phone Link`), and running **`Auto-Snap`** to align the 4 corners to the Top Gold & Bottom Crimson outer tile edges.
+2. **150 ms Capture & Health Guard**: Captures the board bounding box every 150 ms via Win32 GDI and checks Row 0 Gold and Row 10 Crimson goal tiles (`BOARD OK` / `COVERED` / `CHECK ALIGN`). Popups freeze the last valid state; persistent misalignment triggers automatic `Auto-Snap`.
+3. **Sub-2 ms 3D Vision Parsing**: Maps `(u, v)` via 8-DOF homography, samples 3D horizontal Seals above grooves & vertical Seals into `confirmedH`/`confirmedV` masks, detects bright & dimmed pawns (immune to Row-10 step hints & L-corner Seals) with temporal continuity lock, and filters mid-drag preview bars.
+4. **Multi-Core C++20 Engine Search**: Commits settled states after 3 frames and runs 8-thread Lazy SMP PVS + 64 MB Zobrist TT in continuous **`Live (Inf)`** mode starting at `depth >= 4` for stable non-flickering suggestions across all 12 Pathways.
+5. **Overlay & Controls**: Draws `#1` (Cyan/Crimson) and `#2` (Violet) arrows/Seals over the board, with clickable **`#1`/`#2`/`#3` PV lines**, **`Your POV` / `POV: Auto` / `Enemy POV`**, Pathway/Power/Law/Decoy overrides, and **`Rec: ON/OFF`**.
 
 - **Click `Calibrate (F9)`** (or press **`F9`**): Click the 4 outer corners of the `11×11` tile grid in **any order** — **`Auto-Snap`** automatically refines corners to the exact outer edges of the Top Gold & Bottom Crimson rows (`Right-Click` or `Esc` to cancel)
 - **`Auto-Snap` & `BOARD OK` Health Guard**: Click **`Auto-Snap`** anytime to re-snap the grid onto your MuMu/scrcpy window; header shows **`BOARD OK`**, **`COVERED`** (freezes state when Duel Chat/popups cover the board), or **`CHECK ALIGN`**
@@ -23,7 +31,15 @@ Standalone dual-window app (spawns cleanly on the right side of your screen; loc
 - **Power / Law / Decoy / Rec Overrides**: Click `My Pwr`, `Opp Pwr`, or `Law` on the panel, Right-click any Seal on the Mini-Board to mark a `Spectator` decoy, and toggle **`Rec: ON/OFF`** if you want screen recordings/OBS to capture the board arrows
 - **`#2 Arrow: ON/OFF`**, **`Grid` (`F4`)**, **`Analyze` (`F6`)**, **`Pause` (`F8`)**, **`Reset` (`F5`)**, **`Exit` (`F10`)**
 
-Rebuild from source with `.\build_overlay.ps1`.
+Rebuild from source or auto-sync & push local edits to GitHub:
+
+```powershell
+# Rebuild overlay
+powershell -ExecutionPolicy Bypass -File .\build_overlay.ps1
+
+# Auto-sync local edits (excluding calibration.json) and push to origin/main
+powershell -ExecutionPolicy Bypass -File .\push_github.ps1 -Message "Your commit note"
+```
 
 ### Option 2: Browser Mirror Board (v2 Web UI)
 
