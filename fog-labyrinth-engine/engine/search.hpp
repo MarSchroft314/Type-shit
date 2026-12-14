@@ -224,6 +224,233 @@ private:
         }
     }
 
+    struct WallCand {
+        Move m = MOVE_NONE;
+        int score = 0;
+    };
+
+    static int generateFocusedMoves(const GameState& st, const WorkerContext& ctx, int ply,
+                                    Move ttMove, int maxWalls, bool includeSetupWalls,
+                                    Move* outMoves, int* outScores) {
+        GameState work = st;
+        int count = generateMoves(work, outMoves, true, false);
+        const int side = st.sideToMove;
+        const int opp = side ^ 1;
+        const int goalR = (side == 0) ? 0 : (GRID_N - 1);
+
+        uint8_t myMap[NUM_CELLS], oppMap[NUM_CELLS];
+        const int dMe = bfsGoalMap(work, side, myMap);
+        const int dOpp = bfsGoalMap(work, opp, oppMap);
+
+        for (int i = 0; i < count; ++i) {
+            const Move m = outMoves[i];
+            if (m == ttMove) {
+                outScores[i] = 2000000;
+                continue;
+            }
+            const MoveKind k = moveKind(m);
+            const int a = moveA(m);
+            const int b = moveB(m);
+            if (k == MoveKind::STEP) {
+                if (a == goalR) {
+                    outScores[i] = 1800000;
+                } else {
+                    const int dAfter = (myMap[cellIdx(a, b)] < 255) ? int(myMap[cellIdx(a, b)]) : dMe;
+                    const int gain = dMe - dAfter;
+                    const int centerBonus = 5 - std::abs(b - 5);
+                    outScores[i] = 100000 + gain * 6000 + centerBonus * 40;
+                }
+            } else if (k == MoveKind::PWR_TYRANT || k == MoveKind::PWR_DOOR) {
+                if (a == goalR) {
+                    outScores[i] = 1750000;
+                } else {
+                    const int dAfter = (myMap[cellIdx(a, b)] < 255) ? int(myMap[cellIdx(a, b)]) : dMe;
+                    const int gain = dMe - dAfter;
+                    outScores[i] = 94000 + gain * 6000;
+                }
+            } else if (m == ctx.killers[ply][0]) {
+                outScores[i] = 85000;
+            } else if (m == ctx.killers[ply][1]) {
+                outScores[i] = 82000;
+            } else if (k == MoveKind::PWR_JUSTICIAR || k == MoveKind::PWR_CHAINED ||
+                       k == MoveKind::PWR_MOTHER || k == MoveKind::PWR_ERROR) {
+                outScores[i] = 75000;
+            } else if (k == MoveKind::PWR_GIANT_H || k == MoveKind::PWR_GIANT_V ||
+                       k == MoveKind::PWR_SUN || k == MoveKind::PWR_EMPEROR ||
+                       k == MoveKind::PWR_DEATH) {
+                outScores[i] = 68000;
+            } else {
+                outScores[i] = 5000 + ctx.history[static_cast<int>(k)][moveSlot(m)];
+            }
+        }
+
+        if (sealsAllowedFor(st, side) && dOpp < 255 && dMe < 255) {
+            uint64_t seenH[2]{}, seenV[2]{};
+            auto markSeen = [](uint64_t bits[2], int idx) -> bool {
+                const uint64_t mask = 1ULL << (idx & 63);
+                if (bits[idx >> 6] & mask) return false;
+                bits[idx >> 6] |= mask;
+                return true;
+            };
+
+            WallCand wallCands[48];
+            int wallCount = 0;
+            WallCand setupCands[48];
+            int setupCount = 0;
+
+            auto trySlot = [&](bool horiz, int sr, int sc) {
+                if (sr < 0 || sc < 0 || sr >= GRID_N - 1 || sc >= GRID_N - 1) return;
+                const int idx = sr * (GRID_N - 1) + sc;
+                if (!markSeen(horiz ? seenH : seenV, idx)) return;
+
+                if (horiz) {
+                    if (work.hEdge[sr][sc] != 0 || work.hEdge[sr][sc + 1] != 0 || work.vCenter[sr][sc] != 0) return;
+                    work.hEdge[sr][sc] += 1;
+                    work.hEdge[sr][sc + 1] += 1;
+                    work.hCenter[sr][sc] += 1;
+                } else {
+                    if (work.vEdge[sr][sc] != 0 || work.vEdge[sr + 1][sc] != 0 || work.hCenter[sr][sc] != 0) return;
+                    work.vEdge[sr][sc] += 1;
+                    work.vEdge[sr + 1][sc] += 1;
+                    work.vCenter[sr][sc] += 1;
+                }
+
+                const int ndOpp = bfsDist(work, opp);
+                const int ndMe = (ndOpp < 255) ? bfsDist(work, side) : 255;
+                if (ndOpp < 255 && ndMe < 255) {
+                    const int gainOpp = ndOpp - dOpp;
+                    const int lossMe = ndMe - dMe;
+                    const int net = gainOpp - lossMe;
+                    const MoveKind mk = horiz ? MoveKind::SEAL_H : MoveKind::SEAL_V;
+                    const Move mv = makeMove(mk, sr, sc);
+                    if (gainOpp > 0) {
+                        if (wallCount < 48) {
+                            int s = net * 1000 - lossMe * 100 + ctx.history[static_cast<int>(mk)][moveSlot(mv)] / 32;
+                            if (mv == ttMove) s = 2000000;
+                            else if (mv == ctx.killers[ply][0]) s += 85000;
+                            else if (mv == ctx.killers[ply][1]) s += 82000;
+                            else s += 50000;
+                            wallCands[wallCount++] = {mv, s};
+                        }
+                    } else if (includeSetupWalls && lossMe == 0 && st.seals[side] >= 2 && setupCount < 48) {
+                        uint8_t tmpMap[NUM_CELLS];
+                        const int tmpDOpp = bfsGoalMap(work, opp, tmpMap);
+                        int rr = -1, cc = -1;
+                        bool hh = true;
+                        const int bg = bestWallSlot(work, side, tmpMap, tmpDOpp, ndMe, rr, cc, hh);
+                        if (bg >= 2) {
+                            setupCands[setupCount++] = {mv, 40000 + bg * 400};
+                        }
+                    }
+                }
+
+                if (horiz) {
+                    work.hEdge[sr][sc] -= 1;
+                    work.hEdge[sr][sc + 1] -= 1;
+                    work.hCenter[sr][sc] -= 1;
+                } else {
+                    work.vEdge[sr][sc] -= 1;
+                    work.vEdge[sr + 1][sc] -= 1;
+                    work.vCenter[sr][sc] -= 1;
+                }
+            };
+
+            // Trace shortest path of opponent and test crossing walls
+            int r = st.pR[opp], c = st.pC[opp];
+            const int oppGoalR = (opp == 0) ? 0 : (GRID_N - 1);
+            for (int step = 0; step < NUM_CELLS && r != oppGoalR; ++step) {
+                const int curIdx = cellIdx(r, c);
+                const uint8_t d = oppMap[curIdx];
+                if (d == 0 || d == 255) break;
+                int nr = r, nc = c;
+                bool stepped = false;
+                if (r > 0 && work.hEdge[r - 1][c] == 0 && oppMap[curIdx - GRID_N] == d - 1) {
+                    nr = r - 1; nc = c; stepped = true;
+                } else if (r < GRID_N - 1 && work.hEdge[r][c] == 0 && oppMap[curIdx + GRID_N] == d - 1) {
+                    nr = r + 1; nc = c; stepped = true;
+                } else if (c > 0 && work.vEdge[r][c - 1] == 0 && oppMap[curIdx - 1] == d - 1) {
+                    nr = r; nc = c - 1; stepped = true;
+                } else if (c < GRID_N - 1 && work.vEdge[r][c] == 0 && oppMap[curIdx + 1] == d - 1) {
+                    nr = r; nc = c + 1; stepped = true;
+                }
+                if (!stepped) break;
+                if (nr != r) {
+                    const int sr = std::min(r, nr);
+                    trySlot(true, sr, c - 1);
+                    trySlot(true, sr, c);
+                } else {
+                    const int sc = std::min(c, nc);
+                    trySlot(false, r - 1, sc);
+                    trySlot(false, r, sc);
+                }
+                r = nr;
+                c = nc;
+            }
+
+            // Also scan adjacent cells around opponent at root or when opponent is close to goal
+            if (includeSetupWalls || dOpp <= 4) {
+                const int or_ = st.pR[opp], oc = st.pC[opp];
+                for (int dr = -1; dr <= 1; ++dr) {
+                    for (int dc = -1; dc <= 1; ++dc) {
+                        trySlot(true, or_ + dr, oc + dc);
+                        trySlot(false, or_ + dr, oc + dc);
+                    }
+                }
+            }
+
+            std::sort(wallCands, wallCands + wallCount, [](const WallCand& a, const WallCand& b) {
+                return a.score > b.score;
+            });
+            const int takeW = std::min(maxWalls, wallCount);
+            for (int i = 0; i < takeW && count < MAX_MOVES; ++i) {
+                outMoves[count] = wallCands[i].m;
+                outScores[count] = wallCands[i].score;
+                ++count;
+            }
+
+            if (includeSetupWalls && setupCount > 0) {
+                std::sort(setupCands, setupCands + setupCount, [](const WallCand& a, const WallCand& b) {
+                    return a.score > b.score;
+                });
+                const int takeS = std::min(6, setupCount);
+                for (int i = 0; i < takeS && count < MAX_MOVES; ++i) {
+                    outMoves[count] = setupCands[i].m;
+                    outScores[count] = setupCands[i].score;
+                    ++count;
+                }
+            }
+
+            // Ensure TT move and killer Seals are never pruned out
+            auto rescueSeal = [&](Move cand, int prio) {
+                if (cand == MOVE_NONE || count >= MAX_MOVES) return;
+                const MoveKind mk = moveKind(cand);
+                if (mk != MoveKind::SEAL_H && mk != MoveKind::SEAL_V) return;
+                for (int i = 0; i < count; ++i) {
+                    if (outMoves[i] == cand) {
+                        if (prio > outScores[i]) outScores[i] = prio;
+                        return;
+                    }
+                }
+                const int sr = moveA(cand), sc = moveB(cand);
+                const bool ok = (mk == MoveKind::SEAL_H) ? canPlaceSealH(work, sr, sc) : canPlaceSealV(work, sr, sc);
+                if (ok) {
+                    outMoves[count] = cand;
+                    outScores[count] = prio;
+                    ++count;
+                }
+            };
+            rescueSeal(ttMove, 2000000);
+            rescueSeal(ctx.killers[ply][0], 85000);
+            rescueSeal(ctx.killers[ply][1], 82000);
+        }
+
+        if (count == 0) {
+            count = generateMoves(work, outMoves, false, true);
+            scoreMoves(work, ctx, ply, ttMove, outMoves, outScores, count);
+        }
+        return count;
+    }
+
     int alphaBeta(WorkerContext& ctx, GameState st, uint64_t key, int depth, int ply,
                   int alpha, int beta, PVList& pvOut, bool allowNull = true) {
         pvOut.count = 0;
@@ -248,18 +475,18 @@ private:
 
         // Pruning on non-PV interior nodes
         if (!isPV && ply > 0 && std::abs(beta) < WIN_SCORE - 256) {
-            const int staticEval = (depth <= 3) ? evaluate(st) : 0;
+            const int staticEval = evaluate(st);
 
             // Reverse Futility Pruning
-            if (depth <= 3 && staticEval - 135 * depth >= beta) {
+            if (depth <= 2 && staticEval - 240 * depth >= beta) {
                 return staticEval;
             }
             // Depth-1 Razoring
-            if (depth == 1 && std::abs(alpha) < WIN_SCORE - 256 && staticEval + 160 <= alpha) {
+            if (depth == 1 && std::abs(alpha) < WIN_SCORE - 256 && staticEval + 280 <= alpha) {
                 return staticEval;
             }
             // Safe Null-Move Pruning
-            if (allowNull && depth >= 3 &&
+            if (allowNull && depth >= 3 && staticEval >= beta &&
                 st.chainedTurns[st.sideToMove] == 0 &&
                 !st.vines[0].active && !st.vines[1].active &&
                 bfsDist(st, st.sideToMove) > 2 && bfsDist(st, st.sideToMove ^ 1) > 2) {
@@ -277,25 +504,36 @@ private:
 
         Move moves[MAX_MOVES];
         int scores[MAX_MOVES];
-        const int count = generateMoves(st, moves, true);
+        const int maxW = (depth >= 3) ? 10 : 7;
+        const int count = generateFocusedMoves(st, ctx, ply, ttRes.hit ? ttRes.bestMove : MOVE_NONE,
+                                               maxW, false, moves, scores);
         if (count == 0) return evaluate(st);
-
-        scoreMoves(st, ctx, ply, ttRes.hit ? ttRes.bestMove : MOVE_NONE, moves, scores, count);
 
         int bestScore = -INF_SCORE;
         Move bestMove = moves[0];
         const int origAlpha = alpha;
+        const int goalR = (st.sideToMove == 0) ? 0 : (GRID_N - 1);
         PVList childPV;
 
         for (int i = 0; i < count; ++i) {
             pickNextMove(moves, scores, i, count);
             const Move m = moves[i];
+            const MoveKind mk = moveKind(m);
+            if ((mk == MoveKind::STEP || mk == MoveKind::PWR_DOOR || mk == MoveKind::PWR_TYRANT) && moveA(m) == goalR) {
+                if (isPV) {
+                    pvOut.moves[0] = m;
+                    pvOut.count = 1;
+                }
+                const int winSc = WIN_SCORE - (ply + 1);
+                tt_.store(key, ply, depth, winSc, TT_EXACT, m);
+                return winSc;
+            }
+
             const GameState child = applyMove(st, m);
             const uint64_t childKey = child.hash;
 
             int ext = 0;
             if (depth <= 3 && ply < MAX_PLY - 6) {
-                const MoveKind mk = moveKind(m);
                 if (mk == MoveKind::PWR_DOOR || mk == MoveKind::PWR_TYRANT ||
                     mk == MoveKind::PWR_JUSTICIAR || mk == MoveKind::PWR_MOTHER ||
                     mk == MoveKind::PWR_SUN || mk == MoveKind::PWR_GIANT_H ||
@@ -311,9 +549,9 @@ private:
                 score = -alphaBeta(ctx, child, childKey, newDepth, ply + 1, -beta, -alpha, childPV, true);
             } else {
                 int reduction = 0;
-                if (depth >= 3 && i >= 4 && isSealMove(m) && ext == 0) {
-                    reduction = 1 + (depth >= 5 && i >= 10 ? 1 : 0) + (i >= 18 ? 1 : 0);
-                    if (ctx.history[static_cast<int>(moveKind(m))][moveSlot(m)] > 8000 && reduction > 1) {
+                if (depth >= 3 && i >= 3 && isSealMove(m) && ext == 0) {
+                    reduction = 1 + (i >= 7 ? 1 : 0);
+                    if (ctx.history[static_cast<int>(mk)][moveSlot(m)] > 8000 && reduction > 1) {
                         --reduction;
                     }
                     if (newDepth - reduction < 1) reduction = std::max(0, newDepth - 1);
@@ -419,9 +657,15 @@ private:
             return;
         }
 
-        // Generate all legal root moves (unpruned so we never miss a tactical option at root)
+        // Generate focused root moves (steps + powers + top path-cutting walls + root 2-wall trap setups)
         Move rawMoves[MAX_MOVES];
-        int rootCount = generateMoves(rootState, rawMoves, false);
+        int initScores[MAX_MOVES];
+        WorkerContext ctx;
+        ctx.threadId = 0;
+        ctx.startTime = t0;
+        ctx.timeBudgetMs = budget;
+
+        int rootCount = generateFocusedMoves(rootState, ctx, 0, MOVE_NONE, 16, true, rawMoves, initScores);
         if (rootCount == 0) {
             SearchInfo emptyInfo{};
             if (cb) cb(emptyInfo, true);
@@ -441,7 +685,11 @@ private:
                 if ((mk == MoveKind::STEP || mk == MoveKind::PWR_TYRANT || mk == MoveKind::PWR_MOTHER || mk == MoveKind::PWR_MOON) && b > 5) drop = true;
                 else if ((mk == MoveKind::SEAL_H || mk == MoveKind::SEAL_V || mk == MoveKind::PWR_GIANT_V || mk == MoveKind::PWR_SPECTATOR_H || mk == MoveKind::PWR_SPECTATOR_V) && b > 4) drop = true;
                 else if (mk == MoveKind::PWR_GIANT_H && b > 3) drop = true;
-                if (!drop) rawMoves[kept++] = m;
+                if (!drop) {
+                    rawMoves[kept] = m;
+                    initScores[kept] = initScores[i];
+                    ++kept;
+                }
             }
             if (kept > 0) rootCount = kept;
         }
@@ -453,13 +701,6 @@ private:
         };
 
         std::vector<RootMove> rootMoves(rootCount);
-        WorkerContext ctx;
-        ctx.threadId = 0;
-        ctx.startTime = t0;
-        ctx.timeBudgetMs = budget;
-
-        int initScores[MAX_MOVES];
-        scoreMoves(rootState, ctx, 0, MOVE_NONE, rawMoves, initScores, rootCount);
         for (int i = 0; i < rootCount; ++i) {
             rootMoves[i].move = rawMoves[i];
             rootMoves[i].score = initScores[i];

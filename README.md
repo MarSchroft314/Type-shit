@@ -24,14 +24,15 @@ A standalone, Stockfish-style **C++20 multi-core analysis engine** and live **Wi
 ## Engine Architecture & Verified Benchmark
 
 - **Native C++20 Search Core** (`engine/engine.exe` & embedded in `overlay/fog_overlay.exe`):
-  - **Iterative Deepening** + **Aspiration Windows**
-  - **Principal Variation Search (PVS)** + **Reverse Futility Pruning** + **Razoring** + **Null-Move Pruning** + **History-Weighted LMR** + tactical extensions
+  - **Iterative Deepening** + **Aspiration Windows** + **1.85-step Wall-Economy & 2-Wall Chain Threat Evaluation** (`eval.hpp`)
+  - **Focused Shortest-Path Move Generation + Root 2-Wall Trap Setups** (`search.hpp`) + **PVS** + **RFP** + **Razoring** + **Null-Move Pruning** + **History-Weighted LMR**
   - **Lazy SMP Multi-Threading** sharing a **64 MB lock-free XOR-keyed incremental Zobrist Transposition Table**
   - **Fast-path Wall Legality**: O(1) overlap/cross check + touch-count cycle check
   - **Multi-PV (`1-PV` or `3-PV`)** & **Pondering** during the rival's turn
-- **Verified Benchmark (8 Threads, 3.5s, Opening `11×11` Position)**:
-  - **Multi-PV 3**: **Depth 8**, `4,456,448` nodes in `3,512 ms` (**1,268,920 nodes/sec**)
-  - **Multi-PV 1**: **Depth 10**, `5,439,488` nodes in `3,507 ms` (**1,551,037 nodes/sec**)
+- **Verified Benchmark & Arena (8 Threads, Opening `11×11` Position)**:
+  - **3.5s Multi-PV 3**: **Depth 11**, `430,080` nodes
+  - **3.5s Multi-PV 1**: **Depth 14**, `387,072` nodes
+  - **10-Game Equal-Time Arena (`1000 ms/move` vs. `gray-fog-solver-en.html`)**: **C++ Engine `8` – `2` HTML Bot** (`5–0` first, `3–2` second, `0` draws)
 - **Zero-Dependency Local Bridge & Dark UI**:
   - Node.js HTTP + SSE server (`server/server.mjs`) streaming live engine updates to `ui/` (`http://127.0.0.1:8765`)
 

@@ -344,7 +344,8 @@ inline void generatePawnSteps(const GameState& st, int side, Move* out, int& cou
 // Generates legal moves.
 // If prunedForSearch == true, restricts 2-tile Seals and wide-fanout powers (Giant/Mother/Moon/Spectator)
 // to high-relevance tactical candidates so Alpha-Beta reaches deep plies cleanly.
-inline int generateMoves(GameState& st, Move* out, bool prunedForSearch) {
+// Set includeTwoTileSeals = false when generating focused Seal candidates separately in search.
+inline int generateMoves(GameState& st, Move* out, bool prunedForSearch, bool includeTwoTileSeals = true) {
     if (winnerOf(st) != -1) return 0;
 
     int count = 0;
@@ -392,7 +393,7 @@ inline int generateMoves(GameState& st, Move* out, bool prunedForSearch) {
     }
 
     // 2. Seals (2-tile)
-    if (sealsAllowed) {
+    if (sealsAllowed && includeTwoTileSeals) {
         const int mr = st.pR[side], mc = st.pC[side];
         const int or_ = st.pR[opp], oc = st.pC[opp];
 
@@ -411,11 +412,11 @@ inline int generateMoves(GameState& st, Move* out, bool prunedForSearch) {
                     // or anchors to board border when near a pawn or path
                     const bool rowNear = (std::abs(r - or_) <= 3) || (std::abs(r - mr) <= 3);
                     const bool colNear = (std::abs(c - oc) <= 3) || (std::abs(c - mc) <= 3);
-                    const bool adjWallH = st.hEdge[r][c - 1] > 0 || (c + 2 < GRID_N && st.hEdge[r][c + 2] > 0) ||
+                    const bool adjWallH = (c > 0 && st.hEdge[r][c - 1] > 0) || (c + 2 < GRID_N && st.hEdge[r][c + 2] > 0) ||
                                           st.vEdge[r][c] > 0 || st.vEdge[r + 1][c] > 0 ||
                                           (c > 0 && (st.vEdge[r][c - 1] > 0 || st.vEdge[r + 1][c - 1] > 0)) ||
                                           st.vEdge[r][c + 1] > 0 || st.vEdge[r + 1][c + 1] > 0;
-                    const bool adjWallV = st.vEdge[r - 1][c] > 0 || (r + 2 < GRID_N && st.vEdge[r + 2][c] > 0) ||
+                    const bool adjWallV = (r > 0 && st.vEdge[r - 1][c] > 0) || (r + 2 < GRID_N && st.vEdge[r + 2][c] > 0) ||
                                           st.hEdge[r][c] > 0 || st.hEdge[r][c + 1] > 0 ||
                                           (r > 0 && (st.hEdge[r - 1][c] > 0 || st.hEdge[r - 1][c + 1] > 0)) ||
                                           st.hEdge[r + 1][c] > 0 || st.hEdge[r + 1][c + 1] > 0;

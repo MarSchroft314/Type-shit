@@ -1,6 +1,6 @@
-# Fog Labyrinth Engine v3
+# Fog Labyrinth Engine v4
 
-A standalone, multi-threaded C++20 analysis engine (Alpha-Beta + PVS + RFP + Razoring + Null-Move Pruning + History-LMR + Lazy SMP + incremental Zobrist + Pondering), live **Win32/GDI+ Control Panel + Window-Locked Overlay**, and browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
+A standalone, multi-threaded C++20 analysis engine (Alpha-Beta + PVS + RFP + Razoring + Null-Move Pruning + Focused Shortest-Path Search + 1.85-step Wall-Economy & 2-Wall Chain Threat Eval + Root 2-Wall Trap Setups + Lazy SMP + incremental Zobrist; **8–2 vs `gray-fog-solver-en.html`**, **Depth 11 `3-PV` / Depth 14 `1-PV` in 3.5s**), live **Win32/GDI+ Control Panel + Window-Locked Overlay**, and browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
 
 > **Note:** Intended for post-match analysis, pathway trap study, and offline sparring/practice.
 
