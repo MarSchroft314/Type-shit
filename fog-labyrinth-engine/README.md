@@ -2,7 +2,7 @@
 
 A standalone, multi-threaded C++20 analysis engine (Alpha-Beta + PVS + RFP + Razoring + Null-Move Pruning + Focused Shortest-Path Search + 1.85-step Wall-Economy & 2-Wall Chain Threat Eval + Root 2-Wall Trap Setups + Lazy SMP + incremental Zobrist; **8–2 vs `gray-fog-solver-en.html`**, **Depth 11 `3-PV` / Depth 14 `1-PV` in 3.5s**), live **Win32/GDI+ Control Panel + Window-Locked Overlay**, and browser mirror board for **Fog Labyrinth Duel** (`11×11` Quoridor + `12` Duel Pathways).
 
-> **Note:** Intended for post-match analysis, pathway trap study, and offline sparring/practice.
+> **Note:** Intended for post-match analysis, pathway trap study, and offline sparring/practice. See [PROJECT_JOURNAL.md](./PROJECT_JOURNAL.md) for the full chronological build history, command cheatsheet, and future roadmap (plus `arena_en.mjs` for automated bot-vs-bot duels and `f9_calibration_visualizer.html` for an interactive calibration diagram).
 
 ## Quick Start
 

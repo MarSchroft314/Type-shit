@@ -13,8 +13,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot ".git"))) {
 }
 
 if (Test-Path -LiteralPath $LocalDir) {
-    Write-Host "Syncing local edits from $LocalDir -> $RepoEngine (excluding calibration.json)..."
-    & robocopy $LocalDir $RepoEngine /E /XF calibration.json *.log *.tmp /NFL /NDL /NJH /NJS | Out-Null
+    Write-Host "Syncing local edits from $LocalDir -> $RepoEngine (excluding calibration.json and local logs)..."
+    & robocopy $LocalDir $RepoEngine /E /XF calibration.json CHAT_MESSAGES_BACKUP.md duel-results.json duel-log.txt duel-summary.txt *.log *.tmp /NFL /NDL /NJH /NJS | Out-Null
     if ($LASTEXITCODE -ge 8) {
         throw "robocopy failed with exit code $LASTEXITCODE"
     }

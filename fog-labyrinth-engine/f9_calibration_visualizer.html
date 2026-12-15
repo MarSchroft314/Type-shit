@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-2 space-y-2.5 min-w-0">
+    <!-- Single Compact Control Row -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)] text-xs">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button id="btnReset" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] hover:opacity-90 font-medium cursor-pointer">
+          Reset &amp; Try Clicking
+        </button>
+        <button id="btnAuto" class="px-2.5 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 font-semibold cursor-pointer">
+          Auto-Play 1→4
+        </button>
+        <button id="btnCompare" class="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--card)] hover:opacity-90 font-medium cursor-pointer">
+          Good vs Bad Rim
+        </button>
+      </div>
+      <span id="statusText" class="font-medium text-[var(--muted-foreground)]">
+        Click corner 1 (Top-Left Gold tile)
+      </span>
+    </div>
+
+    <!-- Interactive 3D Tilted Board SVG -->
+    <div class="w-full overflow-x-auto">
+      <svg id="boardSvg" viewBox="0 0 640 310" class="w-full max-w-[640px] mx-auto block select-none" style="height:auto;">
+        <defs>
+          <marker id="cyanArrow" markerWidth="7" markerHeight="7" refX="5" refY="3.5" orient="auto">
+            <path d="M0,0 L7,3.5 L0,7 Z" fill="#22d3ee" />
+          </marker>
+          <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+            <feGaussianBlur stdDeviation="2.5" result="blur" />
+            <feMerge>
+              <feMergeNode in="blur" />
+              <feMergeNode in="SourceGraphic" />
+            </feMerge>
+          </filter>
+        </defs>
+        <g id="layerBase"></g>
+        <g id="layerGrid"></g>
+        <g id="layerOverlay"></g>
+        <g id="layerCompare"></g>
+        <g id="layerTargets"></g>
+      </svg>
+    </div>
+
+    <!-- Compact Footer Legend -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">
+      <span>Click order: <strong class="text-[var(--foreground)]">1 TL → 2 TR → 3 BR → 4 BL</strong> (inner edge of corner tiles)</span>
+      <span id="readoutBadge" class="font-mono tabular-nums text-[var(--foreground)]">Step 0 / 4</span>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      // Exact outer tile corners of tilted 11x11 board inside SVG (640x310)
+      const GOOD = [
+        { x: 135, y: 42, label: '1 TL', desc: 'Top-Left outer corner of GOLD row' },
+        { x: 505, y: 42, label: '2 TR', desc: 'Top-Right outer corner of GOLD row' },
+        { x: 550, y: 274, label: '3 BR', desc: 'Bottom-Right outer corner of CRIMSON row' },
+        { x: 90, y: 274, label: '4 BL', desc: 'Bottom-Left outer corner of CRIMSON row' }
+      ];
+
+      // Dark outer bezel / rim corners (what NOT to click)
+      const BAD = [
+        { x: 112, y: 26 },
+        { x: 528, y: 26 },
+        { x: 578, y: 292 },
+        { x: 62, y: 292 }
+      ];
+
+      function fitHomography(c) {
+        const U = [0, 11, 11, 0];
+        const V = [0, 0, 11, 11];
+        const A = Array.from({ length: 8 }, () => Array(9).fill(0));
+        for (let i = 0; i < 4; i++) {
+          const u = U[i], v = V[i], x = c[i].x, y = c[i].y;
+          A[2 * i][0] = u; A[2 * i][1] = v; A[2 * i][2] = 1;
+          A[2 * i][6] = -x * u; A[2 * i][7] = -x * v; A[2 * i][8] = x;
+          A[2 * i + 1][3] = u; A[2 * i + 1][4] = v; A[2 * i + 1][5] = 1;
+          A[2 * i + 1][6] = -y * u; A[2 * i + 1][7] = -y * v; A[2 * i + 1][8] = y;
+        }
+        for (let col = 0; col < 8; col++) {
+          let piv = col;
+          for (let r = col + 1; r < 8; r++) {
+            if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+          }
+          [A[col], A[piv]] = [A[piv], A[col]];
+          const inv = 1 / A[col][col];
+          for (let k = col; k < 9; k++) A[col][k] *= inv;
+          for (let r = 0; r < 8; r++) {
+            if (r === col) continue;
+            const f = A[r][col];
+            for (let k = col; k < 9; k++) A[r][k] -= f * A[col][k];
+          }
+        }
+        const h = A.map((row) => row[8]);
+        return (u, v) => {
+          const d = h[6] * u + h[7] * v + 1;
+          return { x: (h[0] * u + h[1] * v + h[2]) / d, y: (h[3] * u + h[4] * v + h[5]) / d };
+        };
+      }
+
+      const b2s = fitHomography(GOOD);
+      const b2sBad = fitHomography(BAD);
+
+      function svgEl(tag, attrs = {}) {
+        const n = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+        return n;
+      }
+
+      function polyPts(pts) {
+        return pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      }
+
+      const layerBase = document.getElementById('layerBase');
+      const layerGrid = document.getElementById('layerGrid');
+      const layerOverlay = document.getElementById('layerOverlay');
+      const layerCompare = document.getElementById('layerCompare');
+      const layerTargets = document.getElementById('layerTargets');
+      const statusText = document.getElementById('statusText');
+      const readoutBadge = document.getElementById('readoutBadge');
+      const btnCompare = document.getElementById('btnCompare');
+
+      let step = 0;
+      let compareBad = false;
+      let autoTimer = null;
+
+      function drawStaticBoard() {
+        layerBase.innerHTML = '';
+        // Outer dark bezel/rim
+        layerBase.appendChild(svgEl('polygon', {
+          points: polyPts(BAD),
+          fill: '#13111c',
+          stroke: '#3a3450',
+          'stroke-width': 2
+        }));
+        // Inner board plate
+        layerBase.appendChild(svgEl('polygon', {
+          points: polyPts(GOOD),
+          fill: '#1a1726'
+        }));
+
+        // 11x11 tilted tiles
+        for (let r = 0; r < 11; r++) {
+          for (let c = 0; c < 11; c++) {
+            const pad = 0.11;
+            const pts = [
+              b2s(c + pad, r + pad),
+              b2s(c + 1 - pad, r + pad),
+              b2s(c + 1 - pad, r + 1 - pad),
+              b2s(c + pad, r + 1 - pad)
+            ];
+            let fill = '#2b273b';
+            let stroke = '#3b3650';
+            if (r === 0) { fill = '#5c4b32'; stroke = '#856b43'; }
+            else if (r === 10) { fill = '#633245'; stroke = '#8e4560'; }
+            layerBase.appendChild(svgEl('polygon', {
+              points: polyPts(pts),
+              fill,
+              stroke,
+              'stroke-width': 1
+            }));
+          }
+        }
+
+        // Rival pawn at (0,5) - DOORKILLER gray silhouette + crimson rim
+        const p1 = b2s(5.5, 0.5);
+        layerBase.appendChild(svgEl('ellipse', {
+          cx: p1.x, cy: p1.y, rx: 10, ry: 7.5,
+          fill: '#232433', stroke: '#e11d48', 'stroke-width': 2.4
+        }));
+        layerBase.appendChild(svgEl('circle', {
+          cx: p1.x, cy: p1.y - 1, r: 3.5,
+          fill: '#9ca3af'
+        }));
+
+        // Hint dot at (9,5)
+        const hd = b2s(5.5, 9.5);
+        layerBase.appendChild(svgEl('ellipse', {
+          cx: hd.x, cy: hd.y, rx: 6.5, ry: 5,
+          fill: 'none', stroke: '#eab308', 'stroke-width': 1.8
+        }));
+        layerBase.appendChild(svgEl('circle', {
+          cx: hd.x, cy: hd.y, r: 2, fill: '#fde047'
+        }));
+
+        // Your pawn at (10,5) - bright cyan center + gold rim
+        const p0 = b2s(5.5, 10.5);
+        layerBase.appendChild(svgEl('ellipse', {
+          cx: p0.x, cy: p0.y, rx: 12.5, ry: 9.5,
+          fill: '#083344', stroke: '#facc15', 'stroke-width': 2.8
+        }));
+        layerBase.appendChild(svgEl('circle', {
+          cx: p0.x, cy: p0.y, r: 5, fill: '#67e8f9'
+        }));
+
+        // Rim callout label
+        const rimLbl = svgEl('text', {
+          x: 320, y: 18, 'text-anchor': 'middle',
+          fill: '#94a3b8', 'font-size': 12
+        });
+        rimLbl.textContent = 'Click the 4 inner tile corners (1→2→3→4), NOT the dark outer rim';
+        layerBase.appendChild(rimLbl);
+      }
+
+      function renderState() {
+        layerGrid.innerHTML = '';
+        layerOverlay.innerHTML = '';
+        layerCompare.innerHTML = '';
+        layerTargets.innerHTML = '';
+
+        // Green lines between clicked corners
+        if (step >= 2) {
+          for (let i = 0; i < step - 1; i++) {
+            layerGrid.appendChild(svgEl('line', {
+              x1: GOOD[i].x, y1: GOOD[i].y, x2: GOOD[i + 1].x, y2: GOOD[i + 1].y,
+              stroke: '#10b981', 'stroke-width': 2.5
+            }));
+          }
+          if (step === 4) {
+            layerGrid.appendChild(svgEl('line', {
+              x1: GOOD[3].x, y1: GOOD[3].y, x2: GOOD[0].x, y2: GOOD[0].y,
+              stroke: '#10b981', 'stroke-width': 2.5
+            }));
+          }
+        }
+
+        // Once all 4 corners clicked, render snapped F4 cyan grid + pawn lock + Step F2 arrow
+        if (step === 4) {
+          for (let i = 0; i <= 11; i++) {
+            const a = b2s(0, i), b = b2s(11, i);
+            layerGrid.appendChild(svgEl('line', {
+              x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+              stroke: '#22d3ee', 'stroke-width': 1, opacity: 0.45
+            }));
+            const c = b2s(i, 0), d = b2s(i, 11);
+            layerGrid.appendChild(svgEl('line', {
+              x1: c.x, y1: c.y, x2: d.x, y2: d.y,
+              stroke: '#22d3ee', 'stroke-width': 1, opacity: 0.45
+            }));
+          }
+
+          // Pawn detection rings
+          const p0 = b2s(5.5, 10.5), p1 = b2s(5.5, 0.5);
+          layerOverlay.appendChild(svgEl('ellipse', {
+            cx: p0.x, cy: p0.y, rx: 16, ry: 12,
+            fill: 'none', stroke: '#facc15', 'stroke-width': 2.2
+          }));
+          layerOverlay.appendChild(svgEl('ellipse', {
+            cx: p1.x, cy: p1.y, rx: 14, ry: 10.5,
+            fill: 'none', stroke: '#fb7185', 'stroke-width': 2.2
+          }));
+
+          // #1 Engine Arrow (Step F2)
+          const to = b2s(5.5, 9.5);
+          layerOverlay.appendChild(svgEl('line', {
+            x1: p0.x, y1: p0.y, x2: to.x, y2: to.y + 3,
+            stroke: '#22d3ee', 'stroke-width': 4, 'stroke-linecap': 'round',
+            'marker-end': 'url(#cyanArrow)', filter: 'url(#glow)'
+          }));
+          const pill = svgEl('rect', {
+            x: to.x + 18, y: to.y - 12, width: 108, height: 22, rx: 5,
+            fill: '#0f172a', stroke: '#22d3ee', 'stroke-width': 1.2
+          });
+          const pillTxt = svgEl('text', {
+            x: to.x + 72, y: to.y + 3, 'text-anchor': 'middle',
+            fill: '#67e8f9', 'font-size': 12, 'font-weight': 'bold'
+          });
+          pillTxt.textContent = '#1 Step F2 (+0.42)';
+          layerOverlay.appendChild(pill);
+          layerOverlay.appendChild(pillTxt);
+        }
+
+        // Good vs Bad Rim Comparison overlay
+        if (compareBad) {
+          for (let i = 0; i <= 11; i += 2) {
+            const a = b2sBad(0, i), b = b2sBad(11, i);
+            layerCompare.appendChild(svgEl('line', {
+              x1: a.x, y1: a.y, x2: b.x, y2: b.y,
+              stroke: '#f43f5e', 'stroke-width': 1.2, 'stroke-dasharray': '4 3', opacity: 0.75
+            }));
+          }
+          BAD.forEach((pt) => {
+            layerCompare.appendChild(svgEl('circle', {
+              cx: pt.x, cy: pt.y, r: 9, fill: '#9f1239', stroke: '#fda4af', 'stroke-width': 1.8
+            }));
+            const xTxt = svgEl('text', {
+              x: pt.x, y: pt.y + 4, 'text-anchor': 'middle',
+              fill: '#fff', 'font-size': 12, 'font-weight': 'bold'
+            });
+            xTxt.textContent = '✗';
+            layerCompare.appendChild(xTxt);
+          });
+          const badNote = svgEl('rect', {
+            x: 155, y: 140, width: 330, height: 28, rx: 6,
+            fill: 'rgba(136, 19, 55, 0.92)', stroke: '#fb7185', 'stroke-width': 1.2
+          });
+          const badTxt = svgEl('text', {
+            x: 320, y: 158, 'text-anchor': 'middle',
+            fill: '#ffe4e6', 'font-size': 12, 'font-weight': 'bold'
+          });
+          badTxt.textContent = '✗ Outer rim clicks shift grooves off-center!';
+          layerCompare.appendChild(badNote);
+          layerCompare.appendChild(badTxt);
+        }
+
+        // Clickable 1->2->3->4 Corner Targets
+        GOOD.forEach((pt, idx) => {
+          const done = idx < step;
+          const isNext = idx === step;
+          const g = svgEl('g', { style: 'cursor:pointer;' });
+
+          if (isNext) {
+            const pulse = svgEl('circle', {
+              cx: pt.x, cy: pt.y, r: 15,
+              fill: 'rgba(250, 204, 21, 0.22)',
+              stroke: '#fde047', 'stroke-width': 2
+            });
+            g.appendChild(pulse);
+          }
+
+          g.appendChild(svgEl('circle', {
+            cx: pt.x, cy: pt.y, r: 10,
+            fill: done ? '#10b981' : (isNext ? '#eab308' : '#334155'),
+            stroke: done ? '#6ee7b7' : (isNext ? '#fef08a' : '#94a3b8'),
+            'stroke-width': 2
+          }));
+
+          const num = svgEl('text', {
+            x: pt.x, y: pt.y + 4, 'text-anchor': 'middle',
+            fill: (done || isNext) ? '#0f172a' : '#e2e8f0',
+            'font-size': 12, 'font-weight': 'bold'
+          });
+          num.textContent = String(idx + 1);
+          g.appendChild(num);
+
+          // Corner tag beside dot
+          const dx = (idx === 0 || idx === 3) ? -28 : 28;
+          const lbl = svgEl('text', {
+            x: pt.x + dx, y: pt.y + 4, 'text-anchor': 'middle',
+            fill: isNext ? '#fde047' : (done ? '#6ee7b7' : '#cbd5e1'),
+            'font-size': 12, 'font-weight': isNext ? 'bold' : 'normal'
+          });
+          lbl.textContent = pt.label;
+          g.appendChild(lbl);
+
+          g.addEventListener('click', () => {
+            if (idx === step && step < 4) {
+              step += 1;
+              updateStatus();
+              renderState();
+            }
+          });
+          layerTargets.appendChild(g);
+        });
+      }
+
+      function updateStatus() {
+        readoutBadge.textContent = `Step ${step} / 4`;
+        if (step < 4) {
+          statusText.textContent = `Click ${GOOD[step].label}: ${GOOD[step].desc}`;
+        } else {
+          statusText.textContent = 'Locked! Grid aligned · Pawns found · Arrow projected';
+        }
+      }
+
+      function resetAll() {
+        if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
+        step = 0;
+        updateStatus();
+        renderState();
+      }
+
+      document.getElementById('btnReset').addEventListener('click', resetAll);
+      document.getElementById('btnAuto').addEventListener('click', () => {
+        resetAll();
+        autoTimer = setInterval(() => {
+          if (step < 4) {
+            step += 1;
+            updateStatus();
+            renderState();
+          } else {
+            clearInterval(autoTimer);
+            autoTimer = null;
+          }
+        }, 700);
+      });
+      btnCompare.addEventListener('click', () => {
+        compareBad = !compareBad;
+        btnCompare.style.borderColor = compareBad ? 'var(--error)' : 'var(--border)';
+        renderState();
+      });
+
+      drawStaticBoard();
+      updateStatus();
+      renderState();
+    })();
+  </script>
+</body>
+</html>

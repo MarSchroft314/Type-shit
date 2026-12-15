@@ -1,3 +1,7 @@
 **/calibration.json
+**/CHAT_MESSAGES_BACKUP.md
+**/duel-results.json
+**/duel-log.txt
+**/duel-summary.txt
 *.log
 *.tmp
